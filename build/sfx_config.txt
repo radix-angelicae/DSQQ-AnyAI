@@ -1,0 +1,4 @@
+;!@Install@!UTF-8!
+Title="QQBotAI 一键包"
+RunProgram="runtime\\python\\pythonw.exe app\\main.py"
+;!@InstallEnd@!
