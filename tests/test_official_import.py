@@ -94,7 +94,7 @@ class OfficialImportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             answer = Path(tmp) / "answers.json"
             answer.write_text(json.dumps({"base_url": "http://localhost:6185", "username": "u",
-                "password": "p", "owner_qq": "DAFEIYU_UNBOUND_OWNER", "memory": "0", "voice": "0",
+                "password": "p", "owner_qq": "QQBOTAI_UNBOUND_OWNER", "memory": "0", "voice": "0",
                 "platform": "official"}), encoding="utf-8")
             tool.ANSWERS = {}
             tool.RESULTS.clear()
@@ -108,8 +108,8 @@ class OfficialImportTests(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()):
                 tool.main()
         self.assertIn(("PATCH", "/plugins/enabled", {"plugin_id": "astrbot_plugin_qzone", "enabled": False}), calls)
-        self.assertIn("dafeiyu:FriendMessage:DAFEIYU_UNBOUND_OWNER", cfg["platform_settings"]["id_whitelist"])
-        self.assertNotIn("DAFEIYU_UNBOUND_OWNER", cfg["admins_id"])
+        self.assertIn("dafeiyu:FriendMessage:QQBOTAI_UNBOUND_OWNER", cfg["platform_settings"]["id_whitelist"])
+        self.assertNotIn("QQBOTAI_UNBOUND_OWNER", cfg["admins_id"])
 
     def test_official_disables_unsupported_plugins(self):
         blocked = tool.unsupported_plugins("official")

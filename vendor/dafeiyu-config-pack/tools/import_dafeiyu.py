@@ -1,7 +1,8 @@
 """QQBotAI 配置包导入工具。
 
-把 settings/pack.json 里写的东西装进你的 AstrBot：人格、六个插件和它们的设置、
-表情包、记忆、语音，还有 plugins/ 文件夹里的额外插件。可以反复运行，已经装过的会跳过或更新。
+把 settings/pack.json 里写的东西装进你的 AstrBot：人格、插件和它们的设置、
+记忆、语音，还有 plugins/ 文件夹里的额外插件；表情包是**可选项，默认不装**。
+可以反复运行，已经装过的会跳过或更新。
 
 用法：双击上一层的「导入配置.bat」，按提示回答几个问题。
 测试用：python import_dafeiyu.py --answers 回答.json（回答文件里的 *_file 字段指向放密码或 key 的文本文件）。
@@ -31,6 +32,14 @@ OPTIONAL_PREFIXES = (
     "表情包", "语音", "关闭不兼容插件",
     "插件 astrbot_plugin_qzone", "插件 astrbot_plugin_qqprofile",
 )
+# 官方机器人未绑定主人时的占位值。旧版配置里可能是别的同名前缀，一并认。
+UNBOUND_OWNER = "QQBOTAI_UNBOUND_OWNER"
+
+
+def is_unbound_owner(value):
+    return not value or str(value).endswith("_UNBOUND_OWNER")
+
+
 # 表情包插件下 GitHub 用的加速站，按顺序试；最后的空串是直连 GitHub。加速站常换常挂，挂了往这里补新的
 GH_ACCELERATORS = ["https://gh.dpik.top/", "https://hk.gh-proxy.com/", "https://ghfast.top/", "https://gh-proxy.com/", ""]
 
@@ -336,7 +345,7 @@ def multipart(field, filename, payload):
 
 
 def bind_owner(api, pack, owner):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", owner) or owner == "DAFEIYU_UNBOUND_OWNER":
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", owner) or is_unbound_owner(owner):
         raise ValueError("主人身份无效")
 
     def checked(method, path, body=None):
@@ -347,7 +356,7 @@ def bind_owner(api, pack, owner):
 
     def replace(value):
         if isinstance(value, str):
-            return value.replace("DAFEIYU_UNBOUND_OWNER", owner)
+            return re.sub(r"[A-Z][A-Z0-9_]*_UNBOUND_OWNER", owner, value)
         if isinstance(value, list):
             return [replace(v) for v in value]
         if isinstance(value, dict):
@@ -566,53 +575,62 @@ def main():
             warn(f"工具 {tool} 权限没改成：{api.msg(r)}")
     say("  工具权限已检查" if mode == "official" else "  发空间、改签名只听主人的：已设置")
 
-    # ---------- 表情包 ----------
-    step("下载表情包（从表情包插件的资源广场下，几百张图，要一会儿）")
-    if "meme_manager" in installed:
-        ext = "/plugins/extensions/meme_manager"
-        # 表情包从 GitHub 下，经插件里设的加速站；加速站时好时坏，下不动就换下一个再试
-        cur = meme_accelerator(api)
-        accels = ([cur] if cur and cur not in GH_ACCELERATORS else []) + GH_ACCELERATORS
-        ai, gh_warned = 0, False
-        if cur != accels[0]:
-            meme_accelerator(api, accels[0])
-        api.call("POST", f"{ext}/community/index/fetch", {}, timeout=120)
-        have = meme_pack_ids(api, ext)
-        for mp in pack["meme_packs"]:
-            if mp["id"] in have:
-                say(f"  {mp['id']}：已有")
-                results.append((f"表情包 {mp['id']}", True))
-                continue
-            while True:
-                r = api.call("POST", f"{ext}/community/install",
-                             {"pack_id": mp["id"], "set_as_default": mp["default"]}, timeout=900)
-                ok = api.ok(r)
-                if ok or ai + 1 >= len(accels):
-                    break
-                ai += 1
-                say(f"  {mp['id']}：没下下来（{api.msg(r)[:80]}），换个 GitHub 加速地址再试：{accels[ai] or '直连 GitHub'}")
-                if meme_accelerator(api, accels[ai]) is None:
-                    break
-                api.call("POST", f"{ext}/community/index/fetch", {}, timeout=120)
-            say(f"  {mp['id']}：{'完成' if ok else '失败 ' + api.msg(r)}")
-            results.append((f"表情包 {mp['id']}", ok))
-            if not ok and not gh_warned:
-                gh_warned = True
-                warn("几个加速地址都没下下来，多半是这会儿连不上 GitHub。过一阵再运行一次本工具；"
-                     "或者在后台「插件 → meme_manager → 配置」里把 GitHub 加速地址换成你能用的，再运行一次。")
-        # 默认规则写成「几套一起用」：meme_manager 的选择规则支持 pack_ids 列表，主套排第一
-        use = [mp["id"] for mp in sorted(pack["meme_packs"], key=lambda m: not m.get("default"))
-               if mp.get("use", True)]
-        ok = bool(use) and meme_use_together(api, ext, use)
-        if not ok:
-            # 规则接口用不了（比如插件版本太老）：退回只设主套为默认
-            main = next((mp["id"] for mp in pack["meme_packs"] if mp.get("default")), None)
-            if main:
-                ok = api.ok(api.call("POST", f"{ext}/packs/default", {"pack_id": main}))
-                say(f"  只把 {main} 设成默认：{'完成' if ok else '失败'}")
-        results.append(("表情包默认用的几套", ok))
+    # ---------- 表情包（可选项，默认不装） ----------
+    # 一键包默认关闭：连「检测是否已安装」都不做，也不往 results 里写任何一行，
+    # 这样既不会因 GitHub 抽风卡住安装，也不会触发上层的结果完整性校验。
+    install_memes = str(ANSWERS.get("install_memes", "")).strip().lower() in ("1", "true", "yes", "on")
+    if not install_memes:
+        step("表情包（向导里未开启，跳过）")
+        say("  默认不安装：不检测、不下载、不校验，几百张图也不会进安装包。")
+        say("  想用可在安装向导「更多能力」里开启，或装好后到后台「插件 → meme_manager → 资源广场」补装。")
     else:
-        results.append(("表情包", False))
+        step("下载表情包（从表情包插件的资源广场下，几百张图，要一会儿）")
+        if "meme_manager" in installed:
+            ext = "/plugins/extensions/meme_manager"
+            # 表情包从 GitHub 下，经插件里设的加速站；加速站时好时坏，下不动就换下一个再试
+            cur = meme_accelerator(api)
+            accels = ([cur] if cur and cur not in GH_ACCELERATORS else []) + GH_ACCELERATORS
+            ai, gh_warned = 0, False
+            if cur != accels[0]:
+                meme_accelerator(api, accels[0])
+            api.call("POST", f"{ext}/community/index/fetch", {}, timeout=120)
+            have = meme_pack_ids(api, ext)
+            for mp in pack["meme_packs"]:
+                if mp["id"] in have:
+                    say(f"  {mp['id']}：已有")
+                    results.append((f"表情包 {mp['id']}", True))
+                    continue
+                while True:
+                    r = api.call("POST", f"{ext}/community/install",
+                                 {"pack_id": mp["id"], "set_as_default": mp["default"]}, timeout=900)
+                    ok = api.ok(r)
+                    if ok or ai + 1 >= len(accels):
+                        break
+                    ai += 1
+                    say(f"  {mp['id']}：没下下来（{api.msg(r)[:80]}），换个 GitHub 加速地址再试：{accels[ai] or '直连 GitHub'}")
+                    if meme_accelerator(api, accels[ai]) is None:
+                        break
+                    api.call("POST", f"{ext}/community/index/fetch", {}, timeout=120)
+                say(f"  {mp['id']}：{'完成' if ok else '失败 ' + api.msg(r)}")
+                results.append((f"表情包 {mp['id']}", ok))
+                if not ok and not gh_warned:
+                    gh_warned = True
+                    warn("几个加速地址都没下下来，多半是这会儿连不上 GitHub。过一阵再运行一次本工具；"
+                         "或者在后台「插件 → meme_manager → 配置」里把 GitHub 加速地址换成你能用的，再运行一次。")
+            # 默认规则写成「几套一起用」：meme_manager 的选择规则支持 pack_ids 列表，主套排第一
+            use = [mp["id"] for mp in sorted(pack["meme_packs"], key=lambda m: not m.get("default"))
+                   if mp.get("use", True)]
+            ok = bool(use) and meme_use_together(api, ext, use)
+            if not ok:
+                # 规则接口用不了（比如插件版本太老）：退回只设主套为默认
+                main = next((mp["id"] for mp in pack["meme_packs"] if mp.get("default")), None)
+                if main:
+                    ok = api.ok(api.call("POST", f"{ext}/packs/default", {"pack_id": main}))
+                    say(f"  只把 {main} 设成默认：{'完成' if ok else '失败'}")
+            results.append(("表情包默认用的几套", ok))
+        else:
+            # 用户主动开启了才报，仍标 optional，不阻塞安装
+            results.append(("表情包", False))
 
     # ---------- 记忆 ----------
     step("记忆")
@@ -756,7 +774,7 @@ def main():
         if session not in wl and owner not in wl:
             wl.append(session)
     admins = cfg.setdefault("admins_id", [])
-    if owner != "DAFEIYU_UNBOUND_OWNER" and owner not in admins:
+    if not is_unbound_owner(owner) and owner not in admins:
         admins.append(owner)
     # AstrBot 4.29.x 默认 persona.safety_mode=true / strategy="system_prompt"，
     # 会用英文 LLM_SAFETY_MODE_SYSTEM_PROMPT 顶掉人格 system_prompt，机器人只回客服话术。

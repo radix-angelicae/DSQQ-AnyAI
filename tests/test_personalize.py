@@ -31,13 +31,16 @@ class PersonalizeTest(unittest.TestCase):
         self.assertEqual(p["name"], "小Q")
         self.assertTrue(p["persona"].startswith("你是小Q"))
         self.assertIn("憨萌软糯", p["voice"])
-        self.assertEqual(p["memes"], {"blue-fat-fish-meme-pack": True, "deepseek-fanart-meme-pack": True})
+        # 表情包默认不安装：两套都不勾，校验也不要求「至少留一套」
+        self.assertEqual(p["memes"], {"blue-fat-fish-meme-pack": False, "deepseek-fanart-meme-pack": False})
+        on = personalize.default_profile(self.pack, install_memes=True)
+        self.assertEqual(on["memes"], {"blue-fat-fish-meme-pack": True, "deepseek-fanart-meme-pack": True})
         self.assertEqual(len(personalize.VOICE_PRESETS), 3)
 
     def test_rename_and_voice_written(self):
-        p = personalize.default_profile(self.pack)
+        p = personalize.default_profile(self.pack, install_memes=True)
         p.update(name="小鲸", voice="温柔的大姐姐", memes={"blue-fat-fish-meme-pack": False, "deepseek-fanart-meme-pack": True})
-        personalize.apply_profile(self.pack, p)
+        personalize.apply_profile(self.pack, p, install_memes=True)
         text = self.persona()
         self.assertTrue(text.startswith("你是小鲸"))
         self.assertNotIn("小Q", text)
@@ -58,8 +61,26 @@ class PersonalizeTest(unittest.TestCase):
     def test_at_least_one_meme_pack(self):
         p = personalize.default_profile(self.pack)
         p["memes"] = {k: False for k in p["memes"]}
+        # 默认不装：一套都不选也必须能提交，绝不能报「至少留一套」
+        personalize.apply_profile(self.pack, p)
+        self.assertTrue(all(not m["use"] for m in self.pack_json()["meme_packs"]))
+        # 只有明确开启安装，才要求至少勾一套
         with self.assertRaises(ValueError):
-            personalize.apply_profile(self.pack, p)
+            personalize.apply_profile(self.pack, p, install_memes=True)
+
+    def test_default_install_memes_disables_send_probability(self):
+        changed = personalize.apply_local_features(self.pack)
+        self.assertEqual(changed, ["meme_manager"])
+        conf = next(x for x in self.pack_json()["plugins"] if x["name"] == "meme_manager")["config"]
+        self.assertEqual(conf["generation.emotion.probability"], 0)
+        self.assertFalse(conf["generation.emotion.llm.enabled"])
+        # 幂等
+        self.assertEqual(personalize.apply_local_features(self.pack), [])
+        # 开启后恢复默认 35，且幂等
+        self.assertEqual(personalize.apply_local_features(self.pack, install_memes=True), ["meme_manager"])
+        conf = next(x for x in self.pack_json()["plugins"] if x["name"] == "meme_manager")["config"]
+        self.assertEqual(conf["generation.emotion.probability"], 35)
+        self.assertEqual(personalize.apply_local_features(self.pack, install_memes=True), [])
 
     def test_empty_name_rejected(self):
         p = personalize.default_profile(self.pack)
@@ -103,6 +124,11 @@ class PersonalizeTest(unittest.TestCase):
             self.assertNotIn(s, raw)
         a = json.loads(raw)
         self.assertEqual((a["memory"], a["voice"], a["owner_qq"], a["volc_app_id"]), ("2", "3", "123456", "app1"))
+        self.assertIs(a["install_memes"], False)
+        personalize.write_answers(ans, base_url="http://127.0.0.1:6185", username="u", password="p",
+                                  owner_qq="123456", secrets_dir=Path(self.tmp.name) / "sec2",
+                                  sf_key="", app_id="", token="", install_memes=True)
+        self.assertIs(json.loads(ans.read_text(encoding="utf-8"))["install_memes"], True)
         self.assertEqual(Path(a["password_file"]).read_text(encoding="utf-8"), "Pw123456789")
         self.assertEqual(Path(a["siliconflow_key_file"]).read_text(encoding="utf-8"), "sf-key-xyz")
         self.assertEqual(Path(a["volc_access_token_file"]).read_text(encoding="utf-8"), "tok-abc")

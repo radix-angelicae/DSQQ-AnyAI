@@ -59,7 +59,7 @@ def slow(seconds, fail_once=False):
         if fail_once and not state["failed"]:
             state["failed"] = True
             from installer import InstallError
-            raise InstallError("这几项没装好：表情包 deepseek-fanart-meme-pack。多半是网络抖了一下，点重试")
+            raise InstallError("这几项没装好：插件示例。多半是网络抖了一下，点重试")
     return run
 
 
@@ -75,7 +75,7 @@ def steps():
     return [Step("extract", "解压运行环境和程序", slow(2)), Step("ports", "准备端口和密码", slow(0.5)),
             Step("configs", "写入你的 key 和连接设置", wait("keys")), Step("astrbot", "启动 AstrBot（她的大脑）", slow(2)),
             Step("napcat", "启动 NapCat（登 QQ 用）", slow(1.5)),
-            Step("import", "装上人设、插件、表情包、语音、记忆", lambda c: (c.wait_for("profile"), slow(3, True)(c))),
+            Step("import", "装上人设、插件、语音、记忆（表情包可选）", lambda c: (c.wait_for("profile"), slow(3, True)(c))),
             Step("shortcut", "在桌面放「启动 QQBotAI」", slow(0.5)), Step("login", "等你扫码登录小号", login)]
 
 

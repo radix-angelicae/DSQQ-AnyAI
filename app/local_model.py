@@ -1,4 +1,4 @@
-"""本地小模型：安装期自动部署 + 每次开机重新启动时幂等拉起。
+"""本地小模型：安装期自动部署 + 用户每次点「让她上线」时幂等拉起（不写开机自启动）。
 
 独立模块，不 import installer / services（它们依赖 Windows 专用 API），
 所有外部调用都可注入，方便在 Linux 沙盒里用假 runner 做回归。
@@ -7,7 +7,7 @@
 `ollama pull xxx` 手动补，点「重试」/「让她上线」也会重跑。这样不会因 Ollama 官方
 库一时的网络问题把整个一键包卡死。
 
-`ensure_runtime_ready()` 专供状态页「让她上线」（含开机后自动触发的那一次）：
+`ensure_runtime_ready()` 专供状态页「让她上线」这一次显式启动：
 服务已在跑就复用、权重还在就别再下载，云端与其它本机服务完全跳过。
 """
 from __future__ import annotations
@@ -250,7 +250,7 @@ def deploy(ai: dict, preset: dict, *, log=print, which=shutil.which,
 
 
 # ---------------------------------------------------------------------------
-# 开机后重新启动：把本地 Ollama 模型拉起来，且不重复起服务、不重复下载
+# 用户点「让她上线」时：把本地 Ollama 模型拉起来，且不重复起服务、不重复下载
 # ---------------------------------------------------------------------------
 
 def runtime_target(state) -> dict | None:
@@ -356,7 +356,7 @@ def _same_model(a: str, b: str) -> bool:
 
 
 def model_present(base_url: str, model: str, *, opener=None, timeout=5) -> bool:
-    """问 Ollama 原生 /api/tags：权重还在就别再 pull，避免每次开机都联网。"""
+    """问 Ollama 原生 /api/tags：权重还在就别再 pull，避免每次上线都联网。"""
     op = opener or urllib.request.urlopen
     origin = base_url.rstrip("/")
     if origin.endswith("/v1"):
@@ -380,10 +380,10 @@ def ensure_runtime_ready(state, *, log=print, opener=None, which=shutil.which,
                          sleep=time.sleep, environ=None, on_spawn=None) -> dict:
     """「让她上线」前调用：保证本地模型服务在跑、权重在、能应答。
 
-    三层幂等，专门解决「电脑关机再开机，模型没跟着起来」：
+    三层幂等，专门解决「电脑关机再开机后，点上线时模型没跟着起来」：
       1) service_alive 命中 -> 直接复用，不 spawn 第二个 ollama serve
          （用户自己开的 Ollama 托盘、或上一次没被关掉的服务都算）
-      2) model_present 命中 -> 跳过 ollama pull，开机不联网、不重复下几 GB
+      2) model_present 命中 -> 跳过 ollama pull，上线时不联网、不重复下几 GB
       3) 云端 / LM Studio / vLLM / llama.cpp -> skipped，什么都不做
 
     失败**不抛异常**：AstrBot / NapCat 照常上线，结果写进

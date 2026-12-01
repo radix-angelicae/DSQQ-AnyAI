@@ -31,8 +31,10 @@ class DefaultOffTest(unittest.TestCase):
 
     def test_server_info_default(self):
         srv = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
-        self.assertIn('"meme_llm": bool(data.get("meme_llm", False))}', srv)
+        self.assertIn('"meme_llm": bool(data.get("meme_llm", False)),', srv)
+        self.assertIn('"install_memes": bool(data.get("install_memes", personalize.DEFAULT_INSTALL_MEMES))', srv)
         self.assertIn('bool(self.state.data.get("meme_llm", False))', srv)
+        self.assertIn('DEFAULT_INSTALL_MEMES', srv)
         self.assertNotIn('data.get("meme_llm", True)', srv)
 
     def test_installer_default(self):

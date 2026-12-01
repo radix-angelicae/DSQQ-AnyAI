@@ -101,15 +101,18 @@ class DiagnosticAPITests(unittest.TestCase):
         qr.write_bytes(b"second")
         self.assertNotEqual(first, self.app.qr_revision())
 
-    def test_refresh_restarts_napcat_on_status_page_when_already_logged_in(self):
+    def test_refresh_stops_napcat_without_restarting_services(self):
+        """换码只停旧连接，不隐式启动任何服务；要用户亲手点「让她上线」。"""
         web = mock.Mock()
         web.last_error = "当前账号已登录"
         with mock.patch.object(self.app, "napcat", return_value=web), \
-             mock.patch.object(server.services, "stop"), \
+             mock.patch.object(server.services, "stop") as stop, \
              mock.patch.object(self.app, "handle_start", return_value={"ok": True}) as start:
             result = self.app.handle_refresh_qr({})
         self.assertTrue(result["ok"])
-        start.assert_called_once()
+        self.assertIn("让她上线", result["message"])
+        stop.assert_called_once()
+        start.assert_not_called()
 
     def test_ai_request_contains_only_fixed_diagnostic_codes(self):
         sent = {}

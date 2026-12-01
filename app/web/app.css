@@ -97,6 +97,19 @@ input[type=text], input[type=password], textarea, select {
 input:focus, textarea:focus, select:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(77, 107, 254, .15); background: #fff; }
 select { min-height: 46px; cursor: pointer; }
 .field-hint { color: #596380; line-height: 1.55; font-weight: 400; }
+/* AI 选型详情卡片：按 2026-11-30 免费口径核实清单展示额度 / 能力 / 前置条件 */
+.preset-detail { margin: -2px 0 14px; border: 1px solid var(--line); border-radius: 12px; background: #fbfcff; padding: 10px 12px; font-size: 12.5px; line-height: 1.55; }
+.preset-detail:empty { display: none; }
+.pd-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pd-head b { font-size: 13px; }
+.pd-badge { border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; background: #eef0f8; color: #4a5578; }
+.pd-badge.permanent { background: #e4f7ec; color: #1d7a4c; }
+.pd-badge.grant, .pd-badge.trial { background: #fff3dd; color: #96620c; }
+.pd-badge.expired { background: #ffe5e5; color: #b02a2a; }
+.pd-badge.local { background: #e6efff; color: #2c56b8; }
+.pd-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; padding: 3px 0; border-top: 1px dashed #e6e9f5; }
+.pd-row > span { color: #6b7596; }
+.pd-foot { margin-top: 7px; padding-top: 6px; border-top: 1px dashed #e6e9f5; color: #8b93ad; font-size: 11.5px; }
 .platform-choices { border: 0; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .platform-choices legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 .platform-choice { position: relative; cursor: pointer; }
@@ -268,3 +281,26 @@ button.danger:hover { background: #cf3b40; }
 .credentials dd { display:flex; align-items:center; gap:12px; min-width:0; }
 .credentials input { min-width:0; width:100%; font:inherit; padding:8px; border:1px solid #dfe3f4; border-radius:8px; background:white; }
 .credentials button { flex-shrink:0; min-height:44px; padding:10px 16px; }
+
+/* L1 备用模型回退链：紧凑卡片，窄屏下按钮仍然好点 */
+.route-card { border:1px solid var(--line, #dfe3f4); border-radius:14px; padding:14px; margin:12px 0; background:#fbfcff; }
+.route-card .field { margin:10px 0 0; }
+.route-card .grid2 { gap:10px; }
+.route-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:4px; }
+.route-head strong { font-size:14px; }
+.route-scope { font-size:12px; color:#7a5b00; background:#fff3dd; border-radius:999px; padding:3px 10px; }
+.route-acts { margin-left:auto; display:flex; gap:6px; }
+.route-acts button { min-width:36px; min-height:36px; padding:0 8px; border:1px solid var(--line, #dfe3f4); border-radius:9px; background:white; font-size:15px; cursor:pointer; }
+.route-acts button:disabled { opacity:.35; cursor:default; }
+.route-acts button[data-act="del"] { color:#b42318; }
+.route-note { font-size:12px; color:var(--muted, #64748b); margin-top:8px; line-height:1.6; }
+#route-add { margin-top:6px; }
+@media (max-width:480px) { .route-card { padding:12px; } .route-head { gap:6px; } }
+
+/* L3 智能额度路由开关：与上面的备用模型列表拉开一点层次 */
+.l3-toggle { margin-top:14px; border-top:1px dashed var(--line, #dfe3f4); padding-top:14px; }
+.l3-toggle small { line-height:1.7; }
+#l3-fields .field input { width:100%; box-sizing:border-box; }
+#l3-fields .note { font-size:12px; line-height:1.7; color:var(--muted, #64748b); }
+#router-hint { font-size:12px; line-height:1.6; margin-top:10px; }
+#manual-hint { font-size:12px; line-height:1.6; margin-top:10px; }

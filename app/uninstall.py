@@ -47,7 +47,7 @@ def uninstall(root: Path, state, home: Path | None = None, desktop: Path | None 
     shortcut.remove_shortcut(SHORTCUT_NAME, desktop=desktop, root=Path(root))
     state.data.pop("qq", None)
     state.save()
-    work = Path(tempfile.mkdtemp(prefix="dafeiyu-uninstall-"))
+    work = Path(tempfile.mkdtemp(prefix="QQBotAI-uninstall-"))
     if any(work.resolve().is_relative_to(p) for p in paths):
         work.rmdir()
         raise ValueError("临时目录位于待卸载目录中，请关闭程序后从一键包重新打开再卸载。")

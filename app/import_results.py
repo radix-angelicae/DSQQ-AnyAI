@@ -6,6 +6,8 @@ installer.py::step_import 与构建期预热共用这套口径。
 
 # 可选项：从 GitHub 下载的资源，或官方机器人模式下本就不兼容的插件。
 # 失败只警告继续，否则网络一抖整个 import 步骤失败，后面的登录永远不执行。
+# 表情包默认整段跳过，导入工具根本不会写出这些行；保留前缀只是为了兼容
+# 老版本 result.json / 用户手动开启安装时 GitHub 抽风，仍按可选项降级。
 OPTIONAL_PREFIXES = (
     "表情包", "语音", "关闭不兼容插件",
     "插件 astrbot_plugin_qzone", "插件 astrbot_plugin_qqprofile",

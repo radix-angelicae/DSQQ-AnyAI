@@ -275,16 +275,21 @@ class StepWiringTest(unittest.TestCase):
         self.assertNotIn("local_model_status", st.data)
         self.assertFalse(saved)
 
-    def test_handle_start_runs_local_model_before_astrbot(self):
+    def test_handle_start_runs_local_model_and_router_before_astrbot(self):
         src = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
         block = src[src.index("def handle_start"):src.index("def handle_stop")]
         self.assertIn('installer.Step("local_model"', block)
         self.assertIn("installer.step_runtime_local_model", block)
         self.assertLess(block.index('Step("local_model"'),
                         block.index('Step("astrbot"'))
+        self.assertIn('installer.Step("ai_router"', block)
+        self.assertLess(block.index('Step("ai_router"'),
+                        block.index('Step("astrbot"'))
+        self.assertIn("manual", block)  # 只有点「让她上线」才能启动
         self.assertIn("self._starter.progress()[\"running\"]", block)  # 防重复启动
         ins = (ROOT / "app" / "installer.py").read_text(encoding="utf-8")
         self.assertIn("def step_runtime_local_model", ins)
+        self.assertIn("def step_ai_router", ins)
         self.assertIn("ensure_runtime_ready", ins)
         self.assertIn("不抛 InstallError", ins)
 
@@ -296,8 +301,8 @@ class StepWiringTest(unittest.TestCase):
         self.assertIn("def ensure_runtime_ready", lm)
         self.assertIn("def model_present", lm)
 
-    def test_handle_start_builds_local_model_first_step(self):
-        """真调 handle_start，确认第一个步骤就是本地模型，且防重入还在。"""
+    def test_handle_start_builds_manual_steps_in_order(self):
+        """真调 handle_start：必须带 manual=true，前置步骤在 AstrBot 之前，且防重入还在。"""
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(server.services, "allow_start"), \
                 mock.patch.object(installer, "Installer") as I:
@@ -309,14 +314,19 @@ class StepWiringTest(unittest.TestCase):
             app.state = types.SimpleNamespace(data={"platform": "napcat"},
                                               root=Path(d), save=lambda **k: None)
             app.root, app.boot, app._starter = Path(d), Path(d), None
-            self.assertTrue(app.handle_start({})["ok"])
+            # 不带 manual 一律拒绝：不做开机自启动 / 打开页面隐式启动
+            self.assertFalse(app.handle_start({})["ok"])
+            self.assertEqual(I.call_count, 0)
+            self.assertTrue(app.handle_start({"manual": True})["ok"])
             steps = I.call_args.kwargs["steps"]
-            self.assertEqual([s.key for s in steps][:2], ["local_model", "astrbot"])
-            self.assertIs(steps[0].run, installer.step_runtime_local_model)
+            self.assertEqual([s.key for s in steps][:4],
+                             ["account_bridge", "local_model", "ai_router", "astrbot"])
+            self.assertIs(steps[1].run, installer.step_runtime_local_model)
+            self.assertIs(steps[2].run, installer.step_ai_router)
             inst.start.assert_called_once()
             # 已经在跑时不会再造一个 Installer
             inst.progress.return_value = {"running": True}
-            self.assertTrue(app.handle_start({})["ok"])
+            self.assertTrue(app.handle_start({"manual": True})["ok"])
             self.assertEqual(I.call_count, 1)
 
 

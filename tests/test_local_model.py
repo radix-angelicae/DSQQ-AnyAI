@@ -122,6 +122,19 @@ class PlanTest(unittest.TestCase):
         vl = next(p for p in models if p["id"] == "local_qwen3_vl_8b")
         self.assertTrue(vl["vision"])
         self.assertEqual(vl["model"], "qwen3-vl:8b")
+        # 新增的 Instruct 看图档与 8G 小模型也必须全自动部署
+        for pid in ("local_qwen3_vl_8b_instruct", "local_qwen3_vl_4b_instruct",
+                    "local_qwen3_4b_instruct", "local_qwen25_3b", "local_qwen3_0_6b"):
+            with self.subTest(pid=pid):
+                p = configs.preset(pid)
+                pl = local_model.plan(p, ai_for(pid))
+                self.assertIsNotNone(pl)
+                self.assertTrue(pl["auto"])
+                self.assertEqual(pl["model"], p["model"])
+                self.assertEqual(pl["vision"], bool(p.get("vision", False)))
+        small = [p for p in models if p.get("size_class") == "small"]
+        self.assertEqual(len(small), 12)
+        self.assertTrue(all(local_model.plan(p, ai_for(p["id"]))["auto"] for p in small))
         self.assertTrue(local_model.plan(configs.preset("ollama"), ai_for("ollama"))["auto"])
 
     def test_other_local_servers_manual(self):
@@ -319,7 +332,8 @@ class InstallerWiringTest(unittest.TestCase):
         self.assertIn("local_model_status", ins)
         self.assertIn('("ok", "model", "vision", "error"', ins)
         srv = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
-        self.assertIn('"local_model", "llm_wire"', srv)
+        self.assertIn('"local_model", "ai_router", "llm_wire"', srv)
+        self.assertIn("manual", srv)   # 启动必须带用户亲手点击的标记
         self.assertIn('"local_model_status"', srv)
         self.assertIn('configs.preset(ai["preset_id"]).get("region") == "local"', srv)
         self.assertIn('"vision" in inspect.signature(checker).parameters', srv)
@@ -328,7 +342,8 @@ class InstallerWiringTest(unittest.TestCase):
         self.assertIn('[{"type": "text", "text": "ping"}] if vision else "ping"', ck)
         js = (ROOT / "app" / "web" / "app.js").read_text(encoding="utf-8")
         self.assertIn("function localModelHint()", js)
-        self.assertIn("开机后会自动拉起", js)
+        self.assertIn("点「让她上线」时会一起拉起", js)
+        self.assertIn("不做开机自启动", js)
         self.assertIn("不会重复启动", js)
         self.assertIn('aiEl("ai_vision").checked = !!p.vision', js)
         self.assertIn("已自动勾上", js)

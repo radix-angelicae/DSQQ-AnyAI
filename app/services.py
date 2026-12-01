@@ -14,6 +14,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from store import State, file_lock, redact
+import account_bridge as bridge
 import local_model
 import safe_logging
 
@@ -62,11 +63,88 @@ _k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
 _k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
 
 
+def _process_command_line(pid: int) -> str:
+    """读进程命令行，用来区分同一个 python.exe 起的 AstrBot 与 L3 网关。
+
+    读不到就返回空串，调用方宁可跳过，也不能把网关误认成 AstrBot 或反过来。
+    """
+    try:
+        ps = f'(Get-CimInstance Win32_Process -Filter "ProcessId={int(pid)}").CommandLine'
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                           capture_output=True, text=True, encoding="oem",
+                           errors="replace", timeout=2,
+                           creationflags=CREATE_NO_WINDOW)
+        return (r.stdout or "").strip()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _expected_exe(name: str, layout: "Layout") -> Path:
+    return {"astrbot": layout.python, "router": layout.python,
+            "napcat": layout.napcat / "node.exe",
+            "bridge": layout.root / "bridge" / bridge.EXE_NAME}[name].resolve()
+
+
+def pid_marker(layout: "Layout", name: str) -> Path:
+    """本项目自己起的进程都留一个 PID 标记，用来区分同一个 python.exe 下的
+    AstrBot 与 L3 网关，避免每 3 秒一次的状态轮询去逐个调 powershell 读命令行。
+
+    网关进程另外也会写 ai_router/router.pid（独立启动时也要能被认出来），
+    这里把它作为 router 的标记位置，services 不再重复写第二份。
+    """
+    if name == "router":
+        return layout.root / "ai_router" / "router.pid"
+    return layout.root / ".pids" / f"{name}.pid"
+
+
+def write_pid_marker(layout: "Layout", name: str, pid: int) -> None:
+    if name == "router":
+        return  # 由 ai_router.py 自己写，内容就是它自己的 os.getpid()
+    p = pid_marker(layout, name)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(str(int(pid)), encoding="ascii")
+    except OSError:
+        pass  # 标记只是加速识别，写失败还有命令行兜底
+
+
+def clear_pid_marker(layout: "Layout", name: str, pid: int | None = None) -> None:
+    """确认进程已停后清标记，避免 PID 被系统复用时把新进程误归类。
+
+    带 pid 时先比对内容：若新进程已经写了自己的 PID，说明标记已易主，别删。
+    router 的标记由网关进程自己写，被 taskkill 强杀后来不及清理，这里兜底删。
+    """
+    p = pid_marker(layout, name)
+    try:
+        if pid is not None and p.read_text(encoding="ascii").strip() != str(int(pid)):
+            return
+        p.unlink()
+    except (OSError, ValueError):
+        pass
+
+
 def find_processes(layout: "Layout") -> dict[str, list[int]]:
-    """按完整可执行文件路径找回丢失的进程号，不按进程名结束用户自己的 Python / QQ。"""
-    expected = {layout.python.resolve(): "astrbot", (layout.napcat / "node.exe").resolve(): "napcat"}
-    found = {"astrbot": [], "napcat": []}
+    """按完整可执行文件路径找回丢失的进程号，不按进程名结束用户自己的 Python / QQ。
+
+    AstrBot 与 L3 网关都用内置 python.exe：优先读本项目自己写的 PID 标记
+    （AstrBot / NapCat / 桥接在 _spawn_new 写，网关写 ai_router/router.pid），
+    只有标记没命中的少数 python.exe 才回退到读命令行，且限制次数——状态页
+    每 3 秒轮询一次，绝不能对每个 python 进程都起一次 powershell。
+    """
+    expected = {(layout.napcat / "node.exe").resolve(): "napcat",
+                (layout.root / "bridge" / bridge.EXE_NAME).resolve(): "bridge",
+                layout.python.resolve(): "python"}
+    marked: dict[int, str] = {}
+    for name in ("astrbot", "router", "napcat", "bridge"):
+        try:
+            raw = pid_marker(layout, name).read_text(encoding="ascii").strip()
+            if raw.isdigit():
+                marked[int(raw)] = name
+        except OSError:
+            pass
+    found = {"astrbot": [], "napcat": [], "bridge": [], "router": []}
     parents = {}
+    cmd_lookups = 0
     snapshot = _k32.CreateToolhelp32Snapshot(2, 0)
     if snapshot == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -75,12 +153,28 @@ def find_processes(layout: "Layout") -> dict[str, list[int]]:
         entry.size = ctypes.sizeof(entry)
         more = _k32.Process32FirstW(snapshot, ctypes.byref(entry))
         while more:
-            if entry.exe.lower() in ("python.exe", "node.exe"):
+            if entry.exe.lower() in ("python.exe", "node.exe", bridge.EXE_NAME.lower()):
                 try:
                     path = process_path(entry.pid)
                     if path and path.resolve() in expected:
-                        found[expected[path.resolve()]].append(entry.pid)
-                        parents[entry.pid] = entry.parent
+                        kind = expected[path.resolve()]
+                        if kind == "python":
+                            if entry.pid in marked:
+                                kind = marked[entry.pid]
+                            elif cmd_lookups < 4:
+                                cmd_lookups += 1
+                                cmd = _process_command_line(entry.pid).lower()
+                                if "ai_router.py" in cmd:
+                                    kind = "router"
+                                elif "main.py" in cmd:
+                                    kind = "astrbot"
+                                else:
+                                    kind = ""  # 读不到命令行：不猜，交给 recorded PID
+                            else:
+                                kind = ""
+                        if kind:
+                            found[kind].append(entry.pid)
+                            parents[entry.pid] = entry.parent
                 except OSError:
                     pass  # 其他用户的进程不可读；已记录的本程序 PID 会在 stop 中单独校验
             more = _k32.Process32NextW(snapshot, ctypes.byref(entry))
@@ -120,7 +214,14 @@ def _spawn(name: str, argv: list[str], cwd: Path, env_extra: dict, layout: Layou
     with file_lock(state.root / "services.lock"):
         if State.load(state.root).data.get("services_stopped"):
             raise RuntimeError("服务已手动停止，请点「让她上线」。")
-        existing = find_processes(layout)[name]
+        existing = find_processes(layout).get(name, [])
+        recorded = state.reload_pids().get(name)
+        if not existing and recorded and is_running(recorded):
+            try:
+                if process_path(recorded) == _expected_exe(name, layout):
+                    existing = [recorded]
+            except OSError:
+                pass
         if existing:
             if state.reload_pids().get(name) != existing[0]:
                 state.data.setdefault("pids", {})[name] = existing[0]
@@ -134,6 +235,7 @@ def _spawn_new(name: str, argv: list[str], cwd: Path, env_extra: dict, layout: L
     state.reload_pids()  # 别把另一个窗口刚起的进程从 state.json 里冲掉
     state.data.setdefault("pids", {})[name] = proc.pid
     state.save()
+    write_pid_marker(layout, name, proc.pid)
     _log(state, f"启动 {name}：PID={proc.pid}")
     return proc.pid
 
@@ -187,6 +289,32 @@ def start_napcat(layout: Layout, state, quick_qq: str | None) -> int:
     return _spawn("napcat", argv, layout.napcat, {"NAPCAT_WORKDIR": str(layout.napcat_work)}, layout, state)
 
 
+def start_account_bridge(layout: Layout, state) -> int:
+    """拉起本机桥接代理；config.yaml 与凭据由 step_account_bridge 先写好。
+
+    走和 AstrBot / NapCat 同一套 logged_process + pids 记账，暂停聊天、卸载、
+    改设置时由 stop_all 一并停掉，不会留下后台进程。
+    """
+    folder = layout.root / "bridge"
+    exe = folder / bridge.EXE_NAME
+    if not exe.is_file():
+        raise FileNotFoundError(f"找不到内置桥接程序：{exe}")
+    return _spawn("bridge", [str(exe)], folder, {"PYTHONUTF8": "1"}, layout, state)
+
+
+def start_ai_router(layout: Layout, state) -> int:
+    """启动 L3 智能额度路由网关。只在「让她上线」且开关打开时被调用。"""
+    import ai_router
+    cfg = ai_router.load_config(layout.root)
+    port = ai_router.normalize_port(state.data.get("smart_quota_router", {}).get("port") or cfg["port"])
+    script = layout.app / "ai_router.py"
+    if not script.is_file():
+        raise FileNotFoundError(f"找不到智能路由网关：{script}")
+    argv = [str(layout.python), str(script), "--root", str(layout.root), "--port", str(port)]
+    return _spawn("router", argv, layout.app,
+                  {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}, layout, state)
+
+
 def is_running(pid: int | None) -> bool:
     if not pid:
         return False
@@ -221,9 +349,9 @@ def can_terminate(pid: int) -> bool:
 def stop(state, name: str, *, layout: Layout | None = None) -> None:
     with file_lock(state.root / "services.lock"):
         layout = layout or Layout(state.root)
-        expected = {"astrbot": layout.python, "napcat": layout.napcat / "node.exe"}[name].resolve()
+        expected = _expected_exe(name, layout)
         recorded = state.reload_pids().get(name)
-        pids = find_processes(layout)[name]
+        pids = find_processes(layout).get(name, [])
         if recorded and is_running(recorded) and process_path(recorded) == expected:
             if recorded not in pids:
                 pids.append(recorded)
@@ -248,7 +376,7 @@ def stop(state, name: str, *, layout: Layout | None = None) -> None:
                     failures.append((pid, f"{name} PID={pid} 未退出（返回码 {r.returncode}）", denied))
             except (OSError, subprocess.TimeoutExpired) as e:
                 failures.append((pid, f"{name} PID={pid}：{e}", isinstance(e, PermissionError)))
-        candidates = list(dict.fromkeys(find_processes(layout)[name] + [pid for pid, _, _ in failures]))
+        candidates = list(dict.fromkeys(find_processes(layout).get(name, []) + [pid for pid, _, _ in failures]))
         remaining, permission_denied = [], False
         for pid in candidates:
             try:
@@ -268,6 +396,7 @@ def stop(state, name: str, *, layout: Layout | None = None) -> None:
             raise error_type(message + "。请查看 logs/services.log 后重试。")
         state.data.get("pids", {}).pop(name, None)
         state.save()
+        clear_pid_marker(layout, name, pid=recorded)  # 避免 PID 被系统复用后把新进程误归类
         _log(state, f"已确认 {name} 停止")
 
 
@@ -300,7 +429,8 @@ def stop_all(state) -> None:
         state.save(force=("services_stopped",))
     errors = []
     permission_denied = False
-    for name in ("napcat", "astrbot"):
+    # 顺序：先停 NapCat / AstrBot，再停网关，最后停桥接，避免半途掐断正在飞的请求。
+    for name in ("napcat", "astrbot", "router", "bridge"):
         try:
             stop(state, name)
         except (OSError, RuntimeError) as e:
@@ -326,9 +456,9 @@ def elevated_stop(root: Path) -> None:
     """让 Windows 请求管理员授权，提升后重新按安装目录核验进程。"""
     layout = Layout(root)
     args = subprocess.list2cmdline([str(Path(__file__).with_name("main.py")), "--stop-elevated", "--root", str(root)])
-    env = {**os.environ, "DAFEIYU_STOP_PYTHON": str(layout.pythonw), "DAFEIYU_STOP_ARGS": args}
+    env = {**os.environ, "QQBOTAI_STOP_PYTHON": str(layout.pythonw), "QQBOTAI_STOP_ARGS": args}
     script = ("$ErrorActionPreference='Stop'; try { "
-              "$p=Start-Process -FilePath $env:DAFEIYU_STOP_PYTHON -ArgumentList $env:DAFEIYU_STOP_ARGS "
+              "$p=Start-Process -FilePath $env:QQBOTAI_STOP_PYTHON -ArgumentList $env:QQBOTAI_STOP_ARGS "
               "-Verb RunAs -WindowStyle Hidden -PassThru -Wait -ErrorAction Stop; exit $p.ExitCode "
               "} catch { if ($_.Exception.NativeErrorCode -eq 1223) { exit 1223 }; exit 1 }")
     try:

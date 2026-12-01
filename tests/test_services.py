@@ -136,7 +136,9 @@ class StartTest(unittest.TestCase):
         other.save()
         with mock.patch.object(services, "stop") as stop:
             services.stop_all(self.state)
-        self.assertEqual({call.args[1] for call in stop.call_args_list}, {"astrbot", "napcat"})
+        # 账号登录桥接与 L3 网关都是本机进程，暂停/卸载时也要一并停掉
+        self.assertEqual({call.args[1] for call in stop.call_args_list},
+                         {"astrbot", "napcat", "router", "bridge"})
 
     def test_failed_stop_preserves_pid_and_reports_failure(self):
         self.state.data["pids"] = {"napcat": 4242}
@@ -210,9 +212,9 @@ class StartTest(unittest.TestCase):
         args, kwargs = run.call_args
         self.assertIn('powershell', args[0][0].lower())
         self.assertIn('-Verb RunAs', args[0][-1])
-        self.assertEqual(kwargs['env']['DAFEIYU_STOP_PYTHON'], str(services.Layout(root).pythonw))
+        self.assertEqual(kwargs['env']['QQBOTAI_STOP_PYTHON'], str(services.Layout(root).pythonw))
         expected = services.subprocess.list2cmdline([str(Path(services.__file__).with_name('main.py')), '--stop-elevated', '--root', str(root)])
-        self.assertEqual(kwargs['env']['DAFEIYU_STOP_ARGS'], expected)
+        self.assertEqual(kwargs['env']['QQBOTAI_STOP_ARGS'], expected)
 
     def test_elevated_helper_refusal_is_a_clear_failure(self):
         with mock.patch.object(services.subprocess, 'run', return_value=mock.Mock(returncode=1223)):

@@ -16,7 +16,7 @@ def main():
     except (OSError, ValueError):
         secrets = []
     path = root / "logs" / f"{name}.log"
-    if not append_log(path, "=== DA FEI YU PROCESS START ===", secrets=secrets, root=root):
+    if not append_log(path, "=== QQBOTAI PROCESS START ===", secrets=secrets, root=root):
         return 1
     # pythonw 的 sys.stdin 在无控制台环境可能为 None；显式打开继承的管道句柄。
     stream = sys.stdin.buffer if sys.stdin is not None else None

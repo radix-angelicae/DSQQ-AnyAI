@@ -122,8 +122,8 @@ class StoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d) / "home"
             self.assertIsNone(last_install(home))
-            remember_install(Path("D:\\DaFeiYu"), home)
-            self.assertEqual(last_install(home), "D:\\DaFeiYu")
+            remember_install(Path("D:\\QQBotAI"), home)
+            self.assertEqual(last_install(home), "D:\\QQBotAI")
 
     def test_redact_masks_all_secrets(self):
         out = redact("key sk-aaaa and tok-bbbb and ab", ["sk-aaaa", "tok-bbbb", "ab", ""])

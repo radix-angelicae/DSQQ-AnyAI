@@ -95,7 +95,7 @@ function localModelHint() {
   const s = S.info?.local_model_status;
   if (!s) return "";
   if (s.manual) return `<div class="note" id="lmhint">${esc(s.hint || "")}</div>`;
-  if (s.ok) return `<div class="note" id="lmhint">本地模型 ${esc(s.model || "")} 已就绪，开机后会自动拉起（已在运行就复用，不会重复启动），断网也能聊。${s.vision ? "看图已开启，发图片给她试试。" : ""}${s.warning ? `<br><b>${esc(s.warning).replace(/\n/g, "<br>")}</b>` : ""}</div>`;
+  if (s.ok) return `<div class="note" id="lmhint">本地模型 ${esc(s.model || "")} 已就绪，点「让她上线」时会一起拉起（已在运行就复用，不会重复启动），断网也能聊；电脑重启后需重新双击图标并点上线。${s.vision ? "看图已开启，发图片给她试试。" : ""}${s.warning ? `<br><b>${esc(s.warning).replace(/\n/g, "<br>")}</b>` : ""}</div>`;
   return `<div class="msg bad" id="lmhint">本地模型没自动装好：${esc(s.error || "未知原因")}<br>${esc(s.hint || "")}</div>`;
 }
 
@@ -234,23 +234,91 @@ const HELP = {
   ai: `<p>这一版不绑定任何一家模型。选一个服务商预设（按国内 / 海外 / 本机分组），或直接把下面几项改成你自己的：</p>
     <ol>
       <li><b>接口地址 Base URL</b>：填到 <code>/v1</code> 为止，比如 <code>https://api.deepseek.com/v1</code>、<code>http://127.0.0.1:11434/v1</code>。绝大多数服务都走 OpenAI 兼容协议；Anthropic Claude 用原生协议，选对应预设即可。</li>
-      <li><b>模型名</b>：按服务商文档填。下拉里标「有免费层」的预设已经填好一个免费模型名，但仍建议去官网确认当前还在免费名单里。</li>
+      <li><b>模型名</b>：按服务商文档填。标「长期免费」的预设已经填好免费模型名；「赠额 / 试用」不是永久免费，「⚠ 已失效」的不要选。所有模型名与额度按 <b>2026-11-30</b> 核实清单填写，接入当天请回官方 pricing 与 rate-limits 两页复核。</li>
       <li><b>API Key</b>：切换预设时会显示申请地址。本机 Ollama / LM Studio 一般不用填。Key 用 Windows DPAPI 加密存在本机，日志会脱敏。</li>
       <li><b>运行时代理</b>：海外服务在国内直连不通时，填代理端口（如 <code>10808</code>）或完整地址 <code>http://127.0.0.1:10808</code>。只影响她发给 AI 的请求，QQ 登录和本机模型不走代理。留空直连。</li>
-      <li><b>这个模型需要看图</b>：默认不勾。安装程序会把消息写成纯文本结构，保证模型收得到正文；只有视觉模型才勾，勾了会改成多模态结构，工具调用仍保留。选「本地·Qwen3-VL-8B」时会自动勾上，纯文本模型千万别勾。</li>
-      <li><b>让她能主动发表情包 / 调用工具</b>：默认勾。模型要支持 function calling（本地预设里标「可调用工具」的都行），她才会自己发表情包、定提醒、改签名。表情包图片要另外从插件资源广场下载，没下下来时工具会调但发不出图。</li>
+      <li><b>这个模型需要看图</b>：默认不勾。安装程序会把消息写成纯文本结构，保证模型收得到正文；只有视觉模型才勾，勾了会改成多模态结构，工具调用仍保留。所有带「可看图」标记的本地视觉预设（Qwen3-VL 系、Qwen2.5-VL-3B、Gemma 3 4B）都会自动勾上，纯文本模型千万别勾。</li>
+      <li><b>让模型自己挑表情包</b>：默认关。开启要模型支持 function calling，但工具结果会让 AstrBot 再生成一条，QQ 上常表现为同一句回复发两遍，本地模型还多跑一轮推理。表情包素材本身是「更多能力」里的另一项可选安装，默认不下载图片、她也不会尝试发图；开启后才按概率被动发图。定时提醒 / 改签名工具不受影响。</li>
     </ol>
-    <p><b>本地小模型（7B 左右）——选了就全自动</b>：在「本地小模型」分组里选一个，地址和模型名会自动填好。点「下一步」后，安装程序会<b>自动找/装 Ollama、启动服务、把模型拉下来并验证能应答</b>，不用你敲命令、不用 API Key、不用代理、断网也能聊。装完在「启动 QQBotAI」→「改 AI 设置」里换另一个本地模型，同样会自动重新部署。命令 <code>ollama pull xxx</code> 只作为网络实在拉不动时的兜底，完成页会写明。</p>
-    <p>12GB 显存跑 8B 的 Q4 很宽松，自动启动时已经设好 32K 上下文和 q8 KV；用 <code>ollama ps</code> 看 PROCESSOR 是不是 GPU。中文陪聊首选 <b>Qwen3-8B</b>，求稳选 <b>Qwen2.5-7B</b>，想要中文 Agent 味选 <b>GLM-4-9B-Chat</b>；<b>想看图就选 Qwen3-VL-8B</b>（原生 vision / tools，需要 Ollama ≥ 0.12.7，选中自动勾看图、部署时用多模态数组验证）。Qwen3 系是 thinking 模型，会先想几秒再答；Ollama 把思考放在非标准字段里，本包已自动补 max_tokens=2048 防止出现「空回复」。想秒回就选 Qwen2.5-7B。服务上下文默认给 32K，托盘里自己开的 Ollama 若仍是 4K 会报 prompt 超长，退出托盘后点「让她上线」即可。7B 工具调用偶尔会漏参数，别指望它跑复杂多步任务。用 LM Studio / vLLM / llama.cpp 的话，服务要你自己先起、权重自己放好，安装程序只负责把地址和模型名写进配置。</p>
-    <p><b>海外免费层推荐</b>（2026-11 核验，免费名单变动很频繁，注册前以官网为准）：</p>
-    <ul>
-      <li><b>Groq</b>：永久免费层，约 30 次/分、1000 次/天，速度极快，最适合 QQ 陪聊。</li>
-      <li><b>Google Gemini</b>：Flash / Flash-Lite 有免费层，不用信用卡；免费层的对话可能被用于改进产品。</li>
-      <li><b>OpenRouter</b>：模型名带 <code>:free</code> 的约 50 次/天，一个 Key 能试很多家；预设默认用 <code>openrouter/free</code> 自动路由。</li>
-      <li><b>Cloudflare Workers AI</b>：约 10000 Neurons/天，不用信用卡；地址里要替换成自己的 Account ID。</li>
-      <li><b>GitHub Models</b>：试用层，约 15 次/分、150 次/天。</li>
-    </ul>
-    <p>已不算免费：Mistral 免费模式不再含 API、Cerebras 改成需绑卡的试用额度、OpenAI 与 Claude 没有免费 API。免费额度按账号算，多建一个 Key 不会翻倍；群聊插话频繁时偶发 429 属正常。</p>
+    <p><b>本地模型——选了就全自动，分两档按显存挑</b>：下拉里「本地小模型 · 7–9B」是 12GB 显存档，「本地超小模型 · ≤4B」是 <b>8GB 显存也能跑</b>的一档（Q4 权重 0.5–3.4GB，连 KV cache 一起也放得下）。选中后地址和模型名自动填好，点「下一步」安装程序会<b>自动找/装 Ollama、启动服务、把模型拉下来并验证能应答</b>，不用敲命令、不用 API Key、不用代理、断网也能聊。装完在「启动 QQBotAI」→「改 AI 设置」里换另一个本地模型，同样会自动重新部署。命令 <code>ollama pull xxx</code> 只作为网络实在拉不动时的兜底。<b>清单里刻意没有 14B / 27B / 30B / 32B</b>：这些 Q4 权重就超过或逼近 12GB，不符合本包的上限。</p>
+    <p><b>12GB 档</b>：8B 的 Q4 很宽松，点「让她上线」时会设好 32K 上下文；用 <code>ollama ps</code> 看 PROCESSOR 是不是 GPU。中文陪聊首选 <b>Qwen3-8B</b>，求稳选 <b>Qwen2.5-7B</b>，中文 Agent 味选 <b>GLM-4-9B-Chat</b>。<b>看图有两个 8B 选项</b>：<code>qwen3-vl:8b</code> 在 Ollama 上等于 <b>8b-thinking / latest</b>，会先想几秒；<code>qwen3-vl:8b-instruct</code> 是<b>另一套权重</b>（digest 不同），直接给答案、秒回、不容易空回复，代价是复杂图表 / 数学推理弱 2~3 个点，<b>QQ 看图聊天更推荐 Instruct 版</b>。两者都是 vision / tools，需 Ollama ≥ 0.12.7，选中自动勾看图、部署时用多模态数组验证。</p>
+    <p><b>8GB 档怎么挑</b>：纯文本秒回选 <b>Qwen3-4B-Instruct</b>（2.5GB，中文 + 工具最均衡）；要更小就 <b>Qwen2.5-3B</b>（1.9GB）或 <b>Qwen2.5-1.5B</b>（986MB）。看图选 <b>Qwen3-VL-4B-Instruct</b>（3.3GB，8G 显存最舒服）、更省就 <b>Qwen2.5-VL-3B</b>（3.2GB，不挑 Ollama 版本）、<b>Gemma 3 4B</b>（3.4GB）或 <b>Qwen3-VL-2B-Instruct</b>（1.9GB）。<b>Qwen3-0.6B</b>（523MB）只用来测链路通不通，别当正式机器人。带 <code>-instruct</code> 的是非思考版，本包不会给它补 max_tokens；不带后缀的 Qwen3 是 thinking 版，会先想几秒，已自动补 max_tokens=2048 防止思考吃光预算后 content 为空。服务上下文默认给 32K，托盘里自己开的 Ollama 若仍是 4K 会报 prompt 超长，退出托盘后点「让她上线」即可。小模型工具调用偶尔会漏参数，别指望它跑复杂多步任务。用 LM Studio / vLLM / llama.cpp 的话，服务要你自己先起、权重自己放好，安装程序只负责把地址和模型名写进配置。</p>
+    <p><b>免费口径（截至 2026-11-30，按官方定价页 / 限流文档 / 官方公告核实，含当日二次复核修正）</b>：只看官方怎么写，不看宣传语；凡本次拿不到一手佐证的都明确标「待核实」，别把二手汇总当承诺。
+    ① <b>长期免费层</b>=定价页标 Free/0 且无截止日；② <b>一次性赠额</b>=注册或实名发代金券，用完即止；
+    ③ <b>限时试用</b>=写明天数或需绑卡领取；④ <b>已失效</b>=官方公告退役 / 改绑卡 / 改预充值。
+    免费政策变动通常不发公告、只改页面，接入当天请打开官方 pricing 与 rate-limits 两页各看一眼。</p>
+
+    <details><summary>① 长期免费层 · 国内直连（中文首选，本期确定性最高）</summary><ul>
+      <li><b>智谱 GLM-4.7-Flash</b>：输入 / 输出 / 缓存全免费、无到期日，200K 上下文、支持工具调用，<b>官方定价页明示调用 API 不强制实名</b>（但 2026-11-21 周报写「需实名、约 30 QPS」，实名口径有分歧，以控制台为准）；不识图。要识图选 <b>GLM-4.6V-Flash</b>。GLM-4.5-Flash 于 2026-01-30 下线、请求自动路由到 4.7；<b>GLM-4-Flash-250414 在 2026-11 零费率清单里仍列为免费，是否同步下线待核实</b>。</li>
+      <li><b>百度千帆 ERNIE-Speed / Lite / Tiny</b>：官方公告「计划长期开放」，需在控制台点「免费开通」，<b>必须实名</b>；Speed-128K 为 128K 上下文、支持工具调用，VL 款才识图。<b>2026-11-23 周报列「千帆 7 款模型退役」，本次未拿到名单，接入前先在控制台确认 ERNIE-Speed-128K 仍在架。</b></li>
+      <li><b>讯飞星火 Spark Lite</b>：官网 0 元 / 百万 Token，2026-11 多方口径为 <b>QPS 上限 2</b>、个人实名再送 20 万 Token 免费包（原写「20 / 40 并发」已更正）；约 8K 上下文仍缺官方定价页佐证，<b>不识图、不支持 Function Call</b>，只适合高频短问答。</li>
+      <li><b>美团 LongCat</b>：官方更新日志写明初始 <b>500 万 Token / 天</b>、提交有效反馈每日最多刷新至 <b>1.2 亿</b>（第三方常误传为「5000 万/天」，别照抄）；<b>Flash-Omni-2603</b>（2026-03-11 发布）支持识图、语音与原生 Function Call，128K 上下文。</li>
+      <li><b>腾讯混元 Lite（本次复核新增，缺可核对端点故未做成预设）</b>：2026-11 零费率清单把它列为长期免费（256K），CNESA 周报也写「TokenHub 混元 Lite 长期免费 + 新人每模型 100 万 Token / 1 年」；要用的话先到腾讯云控制台确认端点与模型名。</li>
+      <li><b>硅基流动已移出本组</b>：2026-11 复核确认对话类 LLM 免费已取消，只剩工具类 0 元模型与一次性 14 元注册券，详见下方「②③ 赠额」。默认模型 Qwen2.5-7B-Instruct 属对话类，要长期免费对话改选智谱 GLM-4.7-Flash。</li>
+    </ul></details>
+
+    <details><summary>① 长期免费层 · 海外（大陆均需合规代理，先看这一条再谈额度）</summary><ul>
+      <li><b>Groq</b>：<b>30 RPM / 1K RPD / 8K TPM / 200K TPD</b>（官方 Free Plan Limits，以控制台为准），免绑卡免手机、速度极快，最适合挂 QQ。免费档三款：<code>openai/gpt-oss-120b</code>、<code>openai/gpt-oss-20b</code>、<code>qwen/qwen3.8-27b</code>（这一款支持识图、262K）。<b>按组织共享配额，不是按 Key</b>，团队多人共用会迅速吃满 8K TPM。</li>
+      <li><b>Google Gemini 4 Hydrogen</b>：Gemini 4 系列<b>唯一</b>有免费层的型号（Carbon / Argon / Neon 都标 not available on the Free tier），1M 上下文、识图、工具、结构化输出齐全，免绑卡。<b>免费层数据会被用于改进 Google 产品</b>，别传敏感文档。具体 RPD 官方未固定公布，要进 AI Studio 项目页看实时额度，太平洋零点重置。</li>
+      <li><b>OpenRouter <code>:free</code></b>：20 RPM；未充值 50 RPD，累计充值满 $10 后 1,000 RPD（UTC 日计，失败请求不计；部分资料把门槛记为 9 credits，以控制台为准）。名单日更，调用前查 <code>/api/v1/models</code>；免费端点上下文可能小于付费端点，长文档会静默截断；官方 FAQ 自述 :free 通常不适合生产。<b>2026-11 复核补充</b>：限额按账户不按 Key，多开 Key 不增容量；<b>账户余额为负时连 :free 请求也返回 402</b>。</li>
+      <li><b>Cloudflare Workers AI</b>：每日 10,000 Neurons，UTC 00:00（北京时间早 8 点）硬重置、超限直接报错而非降级；免绑卡，官方声明不用用户数据训练；前沿模型仍需付费计划。</li>
+      <li><b>NVIDIA NIM</b>：全部模型可免费原型调用，多数 40 RPM、不按 token 计费；Nemotron 3 系列最高 1M 上下文，部分模型支持多模态与工具。需注册验证账号，<b>官方措辞 prototype only</b>——拿免费 Key 跑商用上线违反其明示用途。</li>
+      <li><b>Mistral Free mode</b>：默认档、免绑卡，仍可用；原清单写「2026-10-07 定价页静默删掉『每月 $10』那行」，改为<b>不公布数字的动态限流</b>，以后台 Limits 页为准——可用但不可规划容量。预览版模型输入可能用于训练。<b>二次复核注</b>：2026-11 第三方只说「1 RPS / 500K TPM / 每月 10 亿 Token 是历史社区报告、非当前保证」，方向一致，但该具体日期与旧表述本次未取得 Mistral 官方一手佐证，别当确定事实。</li>
+      <li>常被漏掉的两个官方口径确实免费的兜底：<b>OVHcloud AI Endpoints</b>（欧盟托管，匿名 2 RPM/IP、免密钥）与 <b>SambaNova Cloud</b>（20 RPM / 20 RPD / 20 万 Token 每日）；商用前自读条款。</li>
+    </ul></details>
+
+    <details><summary>②③ 赠额 / 限时试用（非永久，别写进长期运行的配置）</summary>
+    <p>正确用法是「先大额后小额、按有效期最短的先跑」，不要并行烧；赠额耗尽或到期即停。</p><ul>
+      <li>国内：百炼每模型约 100 万 Token / 90 天 / 仅华北2 / 需实名（务必开「用完即停」）；腾讯云 TokenHub 每模型 100 万 Token / 1 年（活动截至 2026-12-31，另见①组的混元 Lite 长期免费层）；千帆赠额 17 款各 100 万 Token / 3 个月；火山方舟 50 万 Token + 安心体验模式；Kimi 15 元代金券 / 3 个月；<b>硅基流动 14 元注册券</b>（对话类免费已取消）；<b>MiniMax 15 元新客券</b>（券面至 2026-12-31、需实名，本次复核更正，原写「无免费」）；阶跃 Step Plan「2026-11 关闭领取」<b>本次无法证实</b>（2026-11-21 周报未收录），以官方活动页为准。</li>
+      <li>本次复核补漏、但<b>缺可核对端点故未做成预设</b>：魔搭 ModelScope（50+ 开源模型每天 2000 次、单模型 500 次）、书生·浦语 InternLM（每月 100 万输入 + 300 万输出 Token、10 RPM）、百川智能 80 元赠金、小米 MiMo 免费体验额度（数值待核实）。</li>
+      <li>国外：Hugging Face 免费账户每月 $0.10（PRO $2/月，该数字本次未独立复核）；Cohere Trial key 每月 1,000 次 / Chat 20 RPM；<b>Cerebras 必须绑卡</b>领一次性 $5、30 天到期，已无常驻免费层；Together 注册赠额 + 少量随时可能下线的 Free 端点；Fireworks 首注赠额（精确值官方页未读到，待核实）；Perplexity 部分新账号 $10 / 60 天。</li>
+      <li><b>OpenAI 的「Free $100/month」不是送钱</b>：那列叫 Usage limits（每月获准用量上限），只限定最多能用多少，不往余额放钱；Free 组织既无赠金也无充值时请求照样因余额不足失败；原清单判「新号自动送 $5」早已取消，<b>但 2026-11-29 总表仍列「$5 / 3 个月」，两者冲突</b>，以注册后控制台余额为准，别预设能白嫖。另 ChatGPT Pro / Business 订阅可领每月 $100–500 API 额度（需订阅满 7 天、同邮箱同所有者，当周期作废不结转）。</li>
+      <li><b>Anthropic 无常驻免费层</b>：原清单写 2026-10 起向符合条件的 Max / Team 订阅组织发每月 $100 / $200 / 最高 $500，Free / Pro 不适用，取消订阅即失效；<b>该订阅额度本次未取得一手佐证</b>。</li>
+      <li>明确不免费、选型前直接排除：<b>xAI（Grok）</b>按预充值、官方未设免费层；<b>DeepSeek 官方 API</b>只有按量计费与时段折扣；<b>Meta Llama API</b> 已停服；<b>MiniMax</b> 无永久免费模型（但有上述 15 元新客券，别再写「完全无免费」）。</li>
+    </ul></details>
+
+    <details><summary>④ 已失效 · 避坑清单（2026-07 以后还在推荐这些的文章，可整体判过期）</summary><ul>
+      <li><b>GitHub Models</b> — 2026-07-30：playground、模型目录、推理 API、BYOK 对含存量用户在内的全部客户永久退役（官方 Blog 记载 7/1 公告）。→ Groq / OpenRouter :free / Azure AI Foundry</li>
+      <li><b>Meta Llama API</b> — 2026-07-06：公共预览结束、请求返回停用提示（Llama 权重不受影响）。→ Groq / OpenRouter 上的 Llama</li>
+      <li><b>Cerebras 常驻免费层</b> — 2026-08 起：改绑卡 $5 / 30 天。→ Groq 同款 gpt-oss 免费</li>
+      <li><b>GLM-4.5-Flash</b> — 2026-01-30：下线、自动路由到 4.7-Flash。→ 直接填 GLM-4.7-Flash。<b>GLM-4-Flash-250414 仍在 2026-11 零费率清单里，是否同步下线待核实，别一并判死。</b></li>
+      <li><b>Hugging Face 旧 serverless</b> — 2025-07 起：并入 Inference Providers、只留 CPU 小模型（「$0.10/月」本次未独立复核）。→ NIM / Groq</li>
+      <li><b>Groq 上 Llama 3.1 8B / 3.3 70B 免费档</b> — 2026-08-16：免费档与开发者档均下线，模型页改标 Enterprise / Contact Sales。→ gpt-oss-20b / qwen3.8-27b</li>
+      <li><b>Mistral「每月 $10」</b> — 原写 2026-10-07 定价页静默删行、未发公告（该日期本次未取得官方一手佐证）。→ Free mode 可用但不可规划容量</li>
+      <li><b>阶跃星辰 Step Plan 免费领取</b> — 原写「2026-11 关闭新增领取通道」，<b>2026-11-21 周报未收录该条目，本次无法证实</b>，以官方活动页当日状态为准。</li>
+      <li><b>硅基流动「对话类小模型永久免费」</b> — 2026-11 复核：对话类 LLM 免费已取消，只剩工具类 0 元模型。→ 长期免费对话改选智谱 GLM-4.7-Flash</li>
+      <li><b>百度千帆 7 款模型</b> — 2026-11-23：周报列退役但名单未公布，用 ERNIE-Speed 前先查控制台在架状态。→ 智谱 GLM-4.7-Flash / 讯飞 Spark Lite</li>
+      <li><b>阿里云百炼 qwen4-max-preview</b> — 2026-11-25：预览期结束。→ 改 qwen-plus 等在架正式型号</li>
+      <li><b>PPIO 派欧云 3 款模型</b> — 2026-11-27：下线。→ 按控制台在架型号改</li>
+      <li><b>阿里云百炼 Token Plan 新客首购 5 折</b> — 2026-11-30：促销活动结束（不是免费额度失效，别混为一谈）。</li>
+    </ul><p>另外三类高发坑：凡宣称「免费无限 GPT-4 / Claude Opus」的中转站一律按疑似不实剔除（多为盗刷 Key，有封号与数据泄露双重风险）；「需充值任意金额即享免费」本质是付费低价；云厂商通用代金券是云抵扣金、不是模型 API 免费层。</p></details>
+
+    <details><summary>能力速查：免费层里同时「识图 + 工具调用 + ≥128K」的选项</summary><ul>
+      <li>Gemini 4 Hydrogen（1M）· GLM-4.6V-Flash（上下文未查到）· LongCat-Flash-Omni-2603（128K，含语音/视频、原生 Function Call）</li>
+      <li>qwen/qwen3.8-27b @Groq（262K）· NVIDIA Nemotron 3.5 Super VL（1M，含视频）· OpenRouter 上的 :free 视觉款（名单日更）</li>
+      <li>千帆 ERNIE-4.5-Turbo-VL（仅②类新用户额度期）· Step 3.7 Flash（需存量权益，按③/④对待）</li>
+      <li>纯文本但工具调用稳、适合流水线中间节点：GLM-4.7-Flash（200K）、gpt-oss-120b/20b @Groq（131K）、ERNIE-Speed-128K、Spark Lite（约 8K）。<b>硅基流动 Qwen2-7B-Instruct 已移出</b>：对话类免费取消，别再当免费中间节点。</li>
+    </ul></details>
+
+    <details><summary>隐性限制（免费层的代价不在钱，在确定性）</summary><ol>
+      <li><b>数据训练</b>：Google 免费层标注 Used to improve our products: Yes，付费列才是 No；Mistral 预览版不受训练退出开关保护。免费层一律不进生产敏感数据、不进客户个人信息。</li>
+      <li><b>并发与重置</b>：Cloudflare UTC 00:00 硬重置，Gemini 太平洋午夜，OpenRouter UTC 日计且多开 Key / 多开号无效，LongCat 靠提交反馈刷新——可用性曲线和北京时间工作日是错位的，定时任务按重置点排。</li>
+      <li><b>限流不承诺</b>：Google 官方原话「指定速率限制不保证，实际容量可能变化」；Mistral / Together 已改动态限流。撞 429 别重试风暴，按 retry-after 退避；代码里把 <b>402（额度/计费，换 Key 或换家）与 429（限流，退避重试）分开处理</b>。</li>
+      <li><b>商用与 SLA</b>：所有①类免费档都不提供 SLA，智谱 / 千帆 / 讯飞 / LongCat 的免费档允许商用但不承诺可用性；硅基流动只剩工具类 0 元模型可长期用、不适用「对话免费档允许商用」的说法；NVIDIA NIM 是 prototype only。</li>
+      <li><b>国内合规</b>：国内平台全部要手机号，千帆 / 百炼 / 火山 / Kimi 强制实名；生成内容按规定做标识，免费不豁免备案与内容安全责任。国外服务在大陆需合规跨境网络条件，企业生产还涉及数据出境合规。</li>
+    </ol></details>
+
+    <details><summary>选型建议（按场景抄）</summary><ul>
+      <li><b>个人学习 / 原型</b>：国内 <b>GLM-4.7-Flash + GLM-4.6V-Flash</b> 一对（免实名、200K、白纸黑字免费，确定性最高）；要识图 Agent 换 LongCat-Flash-Omni-2603。国外 <b>Groq 主调 + OpenRouter :free 容灾</b>，都不绑卡，十分钟搭双活。</li>
+      <li><b>多模态 / 长文档</b>：Gemini 4 Hydrogen（1M、识图、工具齐全），敏感文档改走 NIM 的 Nemotron VL 或 Cloudflare（官方声明不训练）。别照旧教程写 Carbon / Argon，会直接吃 429。</li>
+      <li><b>中文低成本兜底</b>：千帆 ERNIE-Speed-128K 主兜底 + Spark Lite 高频短问答 + 硅基流动<b>工具类 0 元模型</b>（bge-m3 / bge-reranker-v2-m3）做向量 / 重排；<b>对话类小模型免费已取消，别再拿它当免费聊天兜底</b>。②类赠额按「90 天 → 3 个月 → 50 万 → 15 元」顺序消耗。</li>
+      <li><b>Agent / 编码工具链</b>：GLM-4.7-Flash（官方点名兼容 Claude Code / Roo Code 工具调用）与 Groq qwen3.8-27b 优先；OpenRouter :free 只做第三路兜底。</li>
+      <li><b>不建议</b>：把②类赠额写进长期配置；拿 NIM / Cerebras 试用 / 阶跃存量权益跑客户可见业务；为拿免费额度注册中转站。三个月内要上量，就用免费层跑通逻辑、上线前按 Developer 档或按量（开「用完即停」）做一次成本测算。</li>
+      <li>本地 Ollama / LM Studio / vLLM 属于自托管推理，不算「免费 API」（无服务端点、无厂商 SLA、算力自担），已在下面单独分组。</li>
+    </ul></details>
+
+    <p>顺带更正两条旧说法：<b>Mistral Free mode 仍在</b>（只是不再公布额度数字），<b>Cerebras 改成了必须绑卡的 $5 / 30 天试用</b>；GitHub Models 已从推荐名单移除。免费额度按账号 / 组织算，群聊插话频繁时偶发 429 属正常。</p>
+    <p><b>2026-11-30 二次复核要点</b>：能与官方页对上的数字都保留（智谱 / GitHub Models / Meta Llama / Cerebras / Cloudflare / OpenRouter / Groq / Gemini Hydrogen / LongCat / SambaNova）；<b>改掉 4 处</b>——硅基流动对话类免费已取消、MiniMax 其实有 15 元新客券、Spark Lite 是 QPS=2 而非 20/40 并发、GitHub Models 公告是 7/1；<b>补了 11 月下旬退役提醒</b>与腾讯混元 Lite / 魔搭 / InternLM 等遗漏入口；<b>仍标「待核实」</b>：Mistral 10/07 日期、Anthropic 订阅额度、Gemini 4 非 Hydrogen 档、OpenAI $5 赠金是否取消、阶跃 Step Plan 状态、HF $0.10/月。详见仓库《免费AI清单二次复核说明.md》。</p>
     <p>云端 AI 填完点一下 Key 框外面的地方，会用纯文本消息发一句极短的「ping」确认地址、模型、凭证和代理都能用，并校验模型确实返回了内容；本机模型此刻可能还没装好，向导阶段跳过这步检查，由安装程序自动部署后再验证。装好后在「启动 QQBotAI」→「改 AI 设置」里随时能换模型或改代理。</p>`,
   doubao: `<ol>
     <li>打开 <a href="https://www.volcengine.com/" target="_blank">volcengine.com</a> 注册，做<b>个人实名认证</b>（必须）。</li>
@@ -267,15 +335,63 @@ const HELP = {
 
 // 完整预设表由 /api/info 下发；这里是本地假向导 / 单测环境的兜底。
 const AI_PRESET_FALLBACK = [
-  {id:"deepseek", label:"DeepSeek（原版默认）", base_url:"https://api.deepseek.com/v1", model:"deepseek-flash", need_key:true, key_hint:"sk-...", protocol:"openai", region:"cn", free:"", help:"https://platform.deepseek.com/"},
-  {id:"groq", label:"Groq（极速，永久免费层）", base_url:"https://api.groq.com/openai/v1", model:"openai/gpt-oss-120b", need_key:true, key_hint:"gsk_...", protocol:"openai", region:"overseas", free:"约 1000 次/天", help:"https://console.groq.com/keys"},
-  {id:"openrouter", label:"OpenRouter（:free 免费模型路由）", base_url:"https://openrouter.ai/api/v1", model:"openrouter/free", need_key:true, key_hint:"sk-or-...", protocol:"openai", region:"overseas", free:"约 50 次/天", help:"https://openrouter.ai/keys"},
-  {id:"ollama", label:"Ollama（本机，通常不用 Key）", base_url:"http://127.0.0.1:11434/v1", model:"qwen2.5:7b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", group:"service", free:"本机运行，免费", help:"https://ollama.com/"},
-  {id:"local_qwen3_8b", label:"本地·Qwen3-8B（中文陪聊首选）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3:8b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", group:"model", free:"本机运行，免费", pull:"ollama pull qwen3:8b", vram:"Q4 约 5GB", tools:true, note:"中文与工具调用最均衡。", help:"https://ollama.com/library/qwen3"},
-  {id:"local_qwen3_vl_8b", label:"本地·Qwen3-VL-8B（可看图）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3-vl:8b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", group:"model", free:"本机运行，免费", pull:"ollama pull qwen3-vl:8b", vram:"Q4_K_M 约 6.5GB", tools:true, vision:true, note:"原生支持看图与工具调用，选中自动勾「需要看图」，Ollama 需 ≥ 0.12.7。", help:"https://ollama.com/library/qwen3-vl"},
-  {id:"custom", label:"自定义 / 其他 OpenAI 兼容服务", base_url:"", model:"", need_key:true, key_hint:"sk-...", protocol:"openai", region:"cn", group:"service", free:"", help:""},
+  {id:"zhipu", label:"智谱 GLM-4.7-Flash（长期免费 · 200K）", base_url:"https://open.bigmodel.cn/api/paas/v4", model:"glm-4.7-flash", need_key:true, key_hint:"API Key", protocol:"openai", region:"cn", tier:"permanent", free:"输入/输出/缓存全免费，无到期日", context:"200K 总上下文", tools:true, caveat:"GLM-4.5-Flash 旧编码已下线，自动路由到 4.7；不强制实名；不识图", help:"https://bigmodel.cn/"},
+  {id:"qianfan_free", label:"百度千帆 ERNIE-Speed-128K（长期免费）", base_url:"https://qianfan.baidubce.com/v2", model:"ernie-speed-128k", need_key:true, key_hint:"千帆 API Key", protocol:"openai", region:"cn", tier:"permanent", free:"官方公告计划长期开放，需控制台免费开通", context:"128K", tools:true, caveat:"必须实名；地址/模型名以控制台当日值为准", help:"https://cloud.baidu.com/doc/qianfan"},
+  {id:"deepseek", label:"DeepSeek（原版默认）", base_url:"https://api.deepseek.com/v1", model:"deepseek-flash", need_key:true, key_hint:"sk-...", protocol:"openai", region:"cn", tier:"paid", free:"", context:"未查到", caveat:"官方定价页只有按量计费与时段折扣，无免费层", help:"https://platform.deepseek.com/"},
+  {id:"groq", label:"Groq（极速，永久免费层）", base_url:"https://api.groq.com/openai/v1", model:"openai/gpt-oss-120b", need_key:true, key_hint:"gsk_...", protocol:"openai", region:"overseas", tier:"permanent", free:"30 RPM / 1K RPD / 8K TPM / 200K TPD（按组织共享）", context:"131K", tools:true, caveat:"按组织共享配额不是按 Key；Llama 免费档已下线", help:"https://console.groq.com/keys"},
+  {id:"gemini", label:"Google Gemini 4 Hydrogen（唯一免费层）", base_url:"https://generativelanguage.googleapis.com/v1beta/openai/", model:"gemini-4-hydrogen", need_key:true, key_hint:"AIza...", protocol:"openai", region:"overseas", tier:"permanent", free:"免费层按项目限流，数值官方未固定公布", context:"1M", tools:true, vision:true, caveat:"Carbon/Argon/Neon 不在免费层；免费层数据用于改进 Google 产品", help:"https://aistudio.google.com/app/apikey"},
+  {id:"openrouter", label:"OpenRouter（:free 免费模型路由）", base_url:"https://openrouter.ai/api/v1", model:"openrouter/free", need_key:true, key_hint:"sk-or-...", protocol:"openai", region:"overseas", tier:"permanent", free:"20 RPM；未充值 50 RPD，充值满 $10 后 1000 RPD", context:"随模型而异", tools:true, caveat:":free 名单日更；免费端点上下文可能小于付费端点", help:"https://openrouter.ai/keys"},
+  {id:"github_models", label:"GitHub Models（已停用 · 勿选）", base_url:"https://models.github.ai/inference", model:"openai/gpt-4o-mini", need_key:true, key_hint:"GitHub PAT", protocol:"openai", region:"overseas", tier:"expired", free:"", disabled:true, context:"—", caveat:"2026-07-30 整体退役，含存量用户", alt:"Groq / OpenRouter :free / Azure AI Foundry", help:"https://github.com/marketplace/models"},
+  {id:"ollama", label:"Ollama（本机，通常不用 Key）", base_url:"http://127.0.0.1:11434/v1", model:"qwen2.5:7b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"server", free:"本机运行，完全免费", help:"https://ollama.com/"},
+  {id:"local_qwen3_8b", label:"本地·Qwen3-8B（中文陪聊首选）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3:8b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", free:"本机运行，免费", pull:"ollama pull qwen3:8b", vram:"Q4 约 5GB", tools:true, note:"中文与工具调用最均衡。", help:"https://ollama.com/library/qwen3"},
+  {id:"local_qwen3_vl_8b", label:"本地·Qwen3-VL-8B（可看图 · Thinking）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3-vl:8b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", free:"本机运行，免费", pull:"ollama pull qwen3-vl:8b", vram:"Q4_K_M 约 6.2GB", tools:true, vision:true, note:"Ollama 上等于 8b-thinking / latest，会先想几秒；本机 thinking 模型自动补 max_tokens=2048。需 Ollama ≥ 0.12.7。", help:"https://ollama.com/library/qwen3-vl"},
+  {id:"local_qwen3_vl_8b_instruct", label:"本地·Qwen3-VL-8B-Instruct（看图秒回）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3-vl:8b-instruct", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", free:"本机运行，免费", pull:"ollama pull qwen3-vl:8b-instruct", vram:"Q4_K_M 约 6.2GB", tools:true, vision:true, note:"与 8b（Thinking）是两套不同权重：直接给答案、秒回、不空回复；复杂推理略弱。看图聊天更推荐这档。需 Ollama ≥ 0.12.7。", help:"https://ollama.com/library/qwen3-vl"},
+  {id:"local_qwen3_vl_4b_instruct", label:"本地·Qwen3-VL-4B-Instruct（看图 · 8G 显存首选）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3-vl:4b-instruct", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen3-vl:4b-instruct", vram:"Q4_K_M 约 3.3GB", tools:true, vision:true, note:"看图+工具+秒回，权重只有 8B 一半，8G 显卡最舒服的视觉档。需 Ollama ≥ 0.12.7。", help:"https://ollama.com/library/qwen3-vl/tags"},
+  {id:"local_qwen3_vl_2b_instruct", label:"本地·Qwen3-VL-2B-Instruct（最轻看图）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3-vl:2b-instruct", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen3-vl:2b-instruct", vram:"Q4_K_M 约 1.9GB", tools:false, vision:true, note:"能看图的最小一档，核显都能跑；聊天质量有限、不勾工具。需 Ollama ≥ 0.12.7。", help:"https://ollama.com/library/qwen3-vl/tags"},
+  {id:"local_qwen25vl_3b", label:"本地·Qwen2.5-VL-3B（看图老款）", base_url:"http://127.0.0.1:11434/v1", model:"qwen2.5vl:3b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen2.5vl:3b", vram:"Q4_K_M 约 3.2GB", tools:false, vision:true, note:"上一代视觉模型，不挑 Ollama 版本；中文 OCR / 截图描述够用，工具未标注支持。", help:"https://ollama.com/library/qwen2.5vl/tags"},
+  {id:"local_gemma3_4b", label:"本地·Gemma 3 4B（可看图 · 8G 显存）", base_url:"http://127.0.0.1:11434/v1", model:"gemma3:4b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull gemma3:4b", vram:"Q4 约 3.4GB", tools:false, vision:true, note:"官方标 Text+Image 输入、128K 上下文，8G 显存最便宜的看图档；中文一般、工具不稳。", help:"https://ollama.com/library/gemma3/tags"},
+  {id:"local_qwen3_4b_instruct", label:"本地·Qwen3-4B-Instruct（中文秒回 · 推荐）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3:4b-instruct", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen3:4b-instruct", vram:"Q4_K_M 约 2.5GB", tools:true, note:"8G 显存里最推荐的纯文本陪聊档：不写思维链、秒回、中文和工具都够用。不是视觉模型，别勾看图。", help:"https://ollama.com/library/qwen3/tags"},
+  {id:"local_qwen3_4b", label:"本地·Qwen3-4B（思考版 · 慎选）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3:4b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen3:4b", vram:"Q4_K_M 约 2.5GB", tools:true, note:"同尺寸的 thinking 版，复杂题略强但 QQ 上要等几秒；自动补 max_tokens=2048。想秒回选 -Instruct。", help:"https://ollama.com/library/qwen3/tags"},
+  {id:"local_qwen25_3b", label:"本地·Qwen2.5-3B（中文小钢炮）", base_url:"http://127.0.0.1:11434/v1", model:"qwen2.5:3b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen2.5:3b", vram:"Q4 约 1.9GB", tools:true, note:"1.9GB 中文通用档，工具稳、无 thinking 延迟；知识面有限，适合轻量陪聊。", help:"https://ollama.com/library/qwen2.5/tags"},
+  {id:"local_qwen25_1_5b", label:"本地·Qwen2.5-1.5B（不到 1GB）", base_url:"http://127.0.0.1:11434/v1", model:"qwen2.5:1.5b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen2.5:1.5b", vram:"Q4 约 986MB", tools:true, note:"不到 1GB，几乎不占显存；中文和常识较弱，别指望复杂多步任务。", help:"https://ollama.com/library/qwen2.5/tags"},
+  {id:"local_llama32_3b", label:"本地·Llama-3.2-3B（英文向）", base_url:"http://127.0.0.1:11434/v1", model:"llama3.2:3b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull llama3.2:3b", vram:"Q4 约 2.0GB", tools:true, note:"英文语感好、128K 上下文，中文明显不如 Qwen 系；工具格式偶发不稳。", help:"https://ollama.com/library/llama3.2/tags"},
+  {id:"local_phi4mini", label:"本地·Phi-4-mini 3.8B（推理向）", base_url:"http://127.0.0.1:11434/v1", model:"phi4-mini:3.8b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull phi4-mini:3.8b", vram:"Q4_K_M 约 2.5GB", tools:false, note:"数学 / 逻辑比同体积中文模型强，中文闲聊生硬、未标工具能力。", help:"https://ollama.com/library/phi4-mini/tags"},
+  {id:"local_qwen3_1_7b", label:"本地·Qwen3-1.7B（思考版 · 玩具档）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3:1.7b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen3:1.7b", vram:"Q4_K_M 约 1.4GB", tools:true, note:"1.4GB 的 thinking 模型，低显存机器的玩法；QQ 上要等几秒，自动补 max_tokens=2048。", help:"https://ollama.com/library/qwen3/tags"},
+  {id:"local_qwen3_0_6b", label:"本地·Qwen3-0.6B（仅测链路）", base_url:"http://127.0.0.1:11434/v1", model:"qwen3:0.6b", need_key:false, key_hint:"留空即可", protocol:"openai", region:"local", tier:"local", group:"model", size_class:"small", free:"本机运行，免费", pull:"ollama pull qwen3:0.6b", vram:"Q4_K_M 约 523MB", tools:false, note:"523MB，专门验证 Ollama 和链路通不通；聊天质量很低，通了就换 4B-Instruct。", help:"https://ollama.com/library/qwen3/tags"},
+  {id:"account_gemini", label:"🔑 Google 账号登录 · Gemini（不用 API Key）", base_url:"http://127.0.0.1:8317/v1", model:"gemini-2.5-flash", need_key:false, key_hint:"无需 API Key", protocol:"openai", region:"overseas", tier:"paid", group:"account", auth_mode:"account", bridge_provider:"gemini", bridge_port:8317, tools:true, help:"https://github.com/router-for-me/CLIProxyAPI", account_label:"Google 账号 · Gemini", account_steps:"1. 运行 cli-proxy-api.exe --login 完成 Google 账号授权（回调端口 8085）。\n2. 到认证目录复制 gemini-cli-oauth-*.json 全文。\n3. 粘到下面，不要只粘 access_token。", account_caveat:"需个人 Google 账号、国内网络要代理；第三方桥接可能违反服务条款。", account_disclaimer:"账号登录用第三方桥接把订阅账号转成本机接口，可能违反厂商条款、凭据可能被吊销；仅供个人合法学习与自用测试，禁止转售/共享/商用中转，后果自负。"},
+  {id:"account_claude", label:"🔑 Claude Pro / Max 账号登录（不用 API Key）", base_url:"http://127.0.0.1:8317/v1", model:"claude-sonnet-4-6", need_key:false, key_hint:"无需 API Key", protocol:"openai", region:"overseas", tier:"paid", group:"account", auth_mode:"account", bridge_provider:"claude", bridge_port:8317, tools:true, help:"https://github.com/router-for-me/CLIProxyAPI", account_label:"Anthropic Claude Pro / Max", account_steps:"1. 运行 cli-proxy-api.exe --claude-login 完成 Claude 账号授权（回调端口 54545）。\n2. 到认证目录复制 claude-*.json 全文。\n3. 订阅 token 过期后重新授权并重新粘贴。", account_caveat:"需有效 Claude 付费订阅；2026-11 起 Anthropic 条款限制代理路由个人订阅，风险自负。", account_disclaimer:"账号登录用第三方桥接把订阅账号转成本机接口，可能违反厂商条款、凭据可能被吊销；仅供个人合法学习与自用测试，禁止转售/共享/商用中转，后果自负。"},
+  {id:"account_codex", label:"🔑 ChatGPT Plus / Pro 账号登录（不用 API Key）", base_url:"http://127.0.0.1:8317/v1", model:"gpt-5", need_key:false, key_hint:"无需 API Key", protocol:"openai", region:"overseas", tier:"paid", group:"account", auth_mode:"account", bridge_provider:"codex", bridge_port:8317, tools:true, help:"https://github.com/router-for-me/CLIProxyAPI", account_label:"ChatGPT Plus / Pro · Codex", account_steps:"1. 运行 cli-proxy-api.exe --codex-login 完成 ChatGPT 账号授权（回调端口 1455）。\n2. 到认证目录复制 codex-*.json 全文。\n3. 不要粘 Codex CLI 原生的 ~/.codex/auth.json（嵌套结构桥接读不了）。", account_caveat:"需有效 ChatGPT 付费订阅、国内网络要代理；不要粘原生 auth.json。", account_disclaimer:"账号登录用第三方桥接把订阅账号转成本机接口，可能违反厂商条款、凭据可能被吊销；仅供个人合法学习与自用测试，禁止转售/共享/商用中转，后果自负。"},
+  {id:"custom", label:"自定义 / 其他 OpenAI 兼容服务", base_url:"", model:"", need_key:true, key_hint:"sk-...", protocol:"openai", region:"cn", tier:"custom", group:"service", free:"", help:""},
 ];
 const AI_REGION_LABEL = {cn:"国内直连", overseas:"海外服务（多数需代理）", local:"本机运行"};
+const AI_TIER_LABEL = {
+  permanent:"① 长期免费层", grant:"② 一次性赠额", trial:"③ 限时试用",
+  expired:"④ 已失效 · 勿选", paid:"仅付费", custom:"自定义", local:"本机自托管",
+};
+
+// 选中预设后把核实清单里的额度、能力、前置条件与风险摊开给用户看，
+// 避免「下拉里只写有免费层」导致把②类赠额当成永久免费写进长期配置。
+function renderPresetDetail(p) {
+  const el = $("#ai-preset-detail");
+  if (!el || !p) return;
+  const tier = p.tier || (p.region === "local" ? "local" : "paid");
+  const rows = [];
+  if (p.free) rows.push(["免费额度", p.free]);
+  if (p.context && p.context !== "—") rows.push(["上下文", p.context]);
+  if (p.group !== "model") {
+    rows.push(["识图", p.vision ? "支持" : "不支持 / 未查到"]);
+    rows.push(["工具调用", p.tools ? "支持" : "不支持 / 未查到"]);
+    if (p.structured) rows.push(["结构化输出", "支持"]);
+  }
+  if (p.caveat) rows.push(["前置条件 / 风险", p.caveat]);
+  if (p.alt) rows.push(["替代建议", p.alt]);
+  if (p.endpoint_unverified) rows.push(["⚠ 端点待核对", "清单未给可核对端点，Base URL 与模型名请以开放平台控制台当日值为准"]);
+  el.innerHTML = `<div class="pd-head"><span class="pd-badge ${tier}">${esc(AI_TIER_LABEL[tier] || tier)}</span><b>${esc(p.label)}</b></div>`
+    + rows.map(([k, v]) => `<div class="pd-row"><span>${esc(k)}</span><div>${esc(v)}</div></div>`).join("")
+    + (p.group !== "model"
+        ? `<div class="pd-foot">核实日期 ${esc(p.verified || "2026-11-30")} · 模型名与额度接入当天请回官方 pricing / rate-limits 复核</div>`
+        : "");
+}
 
 function keyField(id, label, help, type = "password", extra = "") {
   return `<label class="field" id="f-${id}">
@@ -296,6 +412,67 @@ function setBadge(id, state, msg) {
   f.classList.toggle("bad", state === "bad");
 }
 
+// ---------------- L1：备用模型回退链编辑器 ----------------
+// 主模型失败时，AstrBot 会按这里排的顺序自动试下一个 provider。
+// 「一个 Key 多种模型」= 地址/Key/代理相同的条目共用一个 provider_sources，
+// 所以同厂商多模型各算各的额度（Gemini 就是这种）；不同厂商各自独立。
+const ROUTE_HELP = `按顺序回退，不是负载均衡。<b>主模型正常时不会用备用</b>，只有主模型报错才会往下试。
+<ul>
+  <li><b>同厂商多模型</b>：地址 / Key / 代理填一样，只改模型名。Gemini 这类按模型分别限流的厂商，等于多领几份额度。</li>
+  <li><b>跨厂商</b>：填另一家的地址、模型和 Key，代理也可以单独设。前面那家额度用完就自动接上。</li>
+  <li><b>额度口径看标签</b>：标「各模型独立额度 · 可排队」的才值得排队；标「按账号 / 组织共享」的，换模型不会刷新额度，多排几条也没用。</li>
+  <li><b>能力要相近</b>：备用不认图就别指望它能接着看图；纯文本聊天没问题。主模型的「需要看图」不会影响备用，每条单独勾。</li>
+  <li>Key 各自用 DPAPI 加密存在本机，日志不记；改设置时留空就是沿用已保存的。</li>
+</ul>
+<b>当前这是 L1</b>：靠 AstrBot 原生回退，每次新消息都会先试主模型、撞到失败再切，不会「记住」哪家额度已用完，也不会到点自动切回。按剩余额度智能选择、自动探活恢复属于下一步的 L3。`;
+
+function routeOptionsHTML(presets, selected) {
+  // 账号登录只能当主模型；已停用入口与「自动部署的本地小模型」也不能做备用
+  const usable = presets.filter(p => p.auth_mode !== "account" && !p.disabled && p.group !== "model");
+  const opt = p => `<option value="${esc(p.id)}"${p.id === selected ? " selected" : ""}>${esc(p.label)}</option>`;
+  const free = usable.filter(p => (p.tier || "") === "permanent");
+  const rest = usable.filter(p => (p.tier || "") !== "permanent");
+  return `<optgroup label="★ 长期免费（推荐做备用）">${free.map(opt).join("")}</optgroup>`
+       + `<optgroup label="赠额 / 试用 / 付费 / 本机服务 / 自定义">${rest.map(opt).join("")}</optgroup>`;
+}
+
+function routeCardHTML(r, i, presets, total) {
+  const p = presets.find(x => x.id === r.preset) || {};
+  const scope = p.quota_scope_label || "额度口径未标注";
+  const reset = p.reset_rule || "";
+  const local = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(r.base_url || "");
+  return `<div class="route-card" data-rid="${esc(r.id)}">
+    <div class="route-head">
+      <strong>备用 ${i + 1}</strong>
+      <span class="route-scope">${esc(scope)}</span>
+      <span class="route-acts">
+        <button type="button" data-act="up" ${i === 0 ? "disabled" : ""} aria-label="上移">↑</button>
+        <button type="button" data-act="down" ${i === total - 1 ? "disabled" : ""} aria-label="下移">↓</button>
+        <button type="button" data-act="del" aria-label="删除">✕</button>
+      </span>
+    </div>
+    <label class="field"><span>服务商预设</span>
+      <select data-rk="preset">${routeOptionsHTML(presets, r.preset)}</select></label>
+    <div class="grid2">
+      <label class="field"><span>接口地址 Base URL</span>
+        <input data-rk="base_url" type="text" value="${esc(r.base_url || "")}" spellcheck="false" autocomplete="off" placeholder="https://.../v1"></label>
+      <label class="field"><span>模型名</span>
+        <input data-rk="model" type="text" value="${esc(r.model || "")}" spellcheck="false" autocomplete="off" placeholder="比如 gemini-2.5-flash"></label>
+    </div>
+    <div class="grid2">
+      <label class="field"><span>API Key <em class="badge" data-rbadge></em></span>
+        <input data-rk="key" type="password" spellcheck="false" autocomplete="off"
+          placeholder="${r.key_saved ? "已保存，不用改就留空" : (local ? "本机服务可留空" : "sk-...")}"></label>
+      <label class="field"><span>运行时代理（可留空）</span>
+        <input data-rk="proxy" type="text" value="${esc(r.proxy || "")}" spellcheck="false" autocomplete="off" placeholder="留空直连 / 10808"></label>
+    </div>
+    <label class="option-toggle"><span><strong>这个备用模型需要看图</strong><small>只影响这一条；纯文本模型别勾</small></span>
+      <input data-rk="vision" type="checkbox" ${r.vision ? "checked" : ""}></label>
+    <div class="msg" data-rmsg></div>
+    <div class="route-note">${esc(scope)}${reset ? " · 重置：" + esc(reset) : ""}</div>
+  </div>`;
+}
+
 function pageKeys(repair = false, returnTo = null) {
   const editing = S.mode === "status" || repair === true;
   if (editing) clearTimers();
@@ -310,20 +487,40 @@ function pageKeys(repair = false, returnTo = null) {
   const model0 = S.info.ai_model || p0.model || "";
   const proxy0 = S.info.ai_proxy || "";
   const vision0 = !!S.info.vision;
-  const groups = [
-    {label: "国内直连", test: p => (p.region || "cn") === "cn"},
-    {label: "海外服务（多数需代理）", test: p => p.region === "overseas"},
+  const tierOf = p => p.tier || (p.region === "local" ? "local" : "paid");
+  const isAccount = p => p.auth_mode === "account";
+  const baseGroups = [
+    {label: "★ 长期免费 · 国内直连（推荐）", test: p => (p.region || "cn") === "cn" && tierOf(p) === "permanent"},
+    {label: "★ 长期免费 · 海外（多数需代理）", test: p => p.region === "overseas" && tierOf(p) === "permanent"},
+    {label: "赠额 / 限时试用（非永久，别写进长期配置）", test: p => tierOf(p) === "grant" || tierOf(p) === "trial"},
+    {label: "仅付费 / 主流服务", test: p => tierOf(p) === "paid"},
+    {label: "⚠ 已失效 · 别再选（仅作提醒）", test: p => tierOf(p) === "expired"},
     {label: "本机推理服务（Ollama / LM Studio / vLLM）", test: p => p.region === "local" && p.group !== "model"},
-    {label: "本地小模型 · 7B 左右（推荐）", test: p => p.region === "local" && p.group === "model"},
+    {label: "本地小模型 · 7–9B（12GB 显存，推荐）", test: p => p.region === "local" && p.group === "model" && (p.size_class || "standard") !== "small"},
+    {label: "本地超小模型 · ≤4B（8GB 显存也能跑）", test: p => p.region === "local" && p.group === "model" && p.size_class === "small"},
+    {label: "自定义", test: p => tierOf(p) === "custom"},
   ];
+  // 账号登录单独一组，且从其它组里排除，避免同一个 option 出现两次。
+  const groups = [{label: "🔑 账号登录 · 用订阅账号，不用 API Key", test: p => isAccount(p)}]
+    .concat(baseGroups.map(g => ({label: g.label, test: p => !isAccount(p) && g.test(p)})));
+  const tagOf = p => {
+    if (p.group === "model") return (p.size_class === "small" ? " · ≤4B" : " · 7–9B")
+      + (p.tools ? " · 可调用工具" : " · 工具弱") + (p.vision ? " · 可看图" : "");
+    if (p.group === "server" || tierOf(p) === "local") return " · 本机免费";
+    switch (tierOf(p)) {
+      case "permanent": return " · 长期免费";
+      case "grant": return " · 赠额(非永久)";
+      case "trial": return " · 限时试用";
+      case "expired": return " · ⚠已失效";
+      default: return "";
+    }
+  };
   const options = groups.map(g => {
     const items = presets.filter(g.test);
     if (!items.length) return "";
-    const opts = items.map(p => {
-      const tag = p.group === "model" ? (p.tools ? " · 可调用工具" : " · 工具弱") + (p.vision ? " · 可看图" : "")
-        : (p.free ? " · 有免费层" : "");
-      return `<option value="${esc(p.id)}"${p.id === cur ? " selected" : ""}>${esc(p.label)}${tag}</option>`;
-    }).join("");
+    const opts = items.map(p =>
+      `<option value="${esc(p.id)}"${p.id === cur ? " selected" : ""}${p.disabled ? " disabled" : ""}>${esc(p.label)}${tagOf(p)}</option>`
+    ).join("");
     return `<optgroup label="${esc(g.label)}">${opts}</optgroup>`;
   }).join("");
   shell(1, editing ? "修改凭证与 AI 设置" : "填写接入凭证",
@@ -335,7 +532,8 @@ function pageKeys(repair = false, returnTo = null) {
     <div class="section-label">AI 大脑 <span>任意模型服务，装好后也能改</span></div>
     <label class="field"><span>服务商</span>
       <select id="ai_preset">${options}</select>
-      <small class="field-hint">选预设会自动填好地址和模型名；也可以直接改成自己的中转或本地服务。</small></label>
+      <small class="field-hint">按「长期免费 / 赠额试用 / 仅付费 / 已失效」分组；选预设会自动填好地址和模型名，也可以改成自己的中转或本地服务。</small></label>
+    <div class="preset-detail" id="ai-preset-detail"></div>
     <div class="grid2">
       <label class="field"><span>接口地址 Base URL</span>
         <input id="ai_base_url" type="text" value="${esc(base0)}" spellcheck="false" autocomplete="off" placeholder="https://.../v1"></label>
@@ -346,9 +544,38 @@ function pageKeys(repair = false, returnTo = null) {
       <input id="ai_proxy" type="text" value="${esc(proxy0)}" spellcheck="false" autocomplete="off" placeholder="留空直连，或填 10808 / http://127.0.0.1:10808">
       <small class="field-hint">只影响她发给 AI 的请求；QQ 登录和本机 Ollama / LM Studio 不走代理。构建脚本下载资源仍默认 10808。</small></label>
     <label class="option-toggle"><span><strong>这个模型需要看图</strong><small>默认不勾，只有视觉模型才勾；勾了会按多模态结构发正文，工具调用仍保留，但纯文本模型反而收不到内容</small></span><input type="checkbox" id="ai_vision" ${vision0 ? "checked" : ""}></label>
-    <label class="option-toggle"><span><strong>让模型自己挑表情包（默认关）</strong><small>开启后能调用 send_meme 智能选图，但工具结果会让 AstrBot 再生成一条，QQ 上常表现为同一句回复发两遍，本地模型还要多跑一轮。默认不勾时表情包仍按概率自动发，定时提醒 / 改签名工具不受影响</small></span><input type="checkbox" id="meme_llm" ${S.info.meme_llm === true ? "checked" : ""}></label>
+    <label class="option-toggle"><span><strong>让模型自己挑表情包（默认关）</strong><small>开启后能调用 send_meme 智能选图，但工具结果会让 AstrBot 再生成一条，QQ 上常表现为同一句回复发两遍，本地模型还要多跑一轮。表情包素材默认不安装（见下方「更多能力」），开启安装后才按概率被动发图；定时提醒 / 改签名工具不受影响</small></span><input type="checkbox" id="meme_llm" ${S.info.meme_llm === true ? "checked" : ""}></label>
     <details class="help"><summary>怎么填？（接任意 AI / 本地小模型 / 免费层推荐）</summary>${HELP.ai}</details>
     <div class="msg" id="m-ai"></div>
+    <section class="option-card" id="routes-card">
+      <div class="section-label">备用模型 <span>额度用完 / 主模型失败时按顺序自动切换（可选）</span></div>
+      <div class="msg">不添加就是原来的单模型。加了之后，上面这一套是<b>主模型</b>，下面按 1 → 2 → 3 的顺序回退。</div>
+      <div id="route-list"></div>
+      <button type="button" id="route-add" class="chip">+ 添加备用模型</button>
+      <details class="help"><summary>回退顺序 / 额度口径怎么排？（建议先看）</summary>${ROUTE_HELP}</details>
+      <label class="option-toggle l3-toggle"><span><strong>智能额度路由（L3，默认关）</strong><small>开启后会记住哪家的额度已用完、直接走可用模型，不再每条消息都先撞一次主模型；到重置时间自动发一句极短探测，恢复后才让新对话回到主模型，聊到一半不会突然换模型。短期限流（等几十秒）原地退避，401/404 标为需改配置。关掉就是上面的 L1 原生顺序回退。<b>不会开机自启动</b>：只在点「让她上线」时才随其它服务一起启动。</small></span><input type="checkbox" id="l3_enable" ${S.info.smart_quota_router?.enable === true ? "checked" : ""}></label>
+      <div class="option-fields" id="l3-fields" ${S.info.smart_quota_router?.enable === true ? "" : "hidden"}>
+        <div class="grid2">
+          <label class="field"><span>本机网关端口</span><input id="l3_port" type="text" value="${esc(String(S.info.smart_quota_router?.port || 8318))}" spellcheck="false" autocomplete="off" placeholder="8318"></label>
+          <label class="field"><span>单次请求最多尝试次数</span><input id="l3_attempts" type="text" value="${esc(String(S.info.smart_quota_router?.max_upstream_attempts || 6))}" spellcheck="false" autocomplete="off" placeholder="6"></label>
+        </div>
+        <label class="option-toggle"><span><strong>同一段对话粘在同一个模型上</strong><small>推荐开：主模型恢复后只让新对话切回去，正在聊的这段不跳变</small></span><input type="checkbox" id="l3_sticky" ${S.info.smart_quota_router?.sticky_session !== false ? "checked" : ""}></label>
+        <div class="note">网关只绑 127.0.0.1，不写注册表 / 启动文件夹 / 计划任务。暂停聊天、改设置、退出时随其它服务一起停掉。即使网关没起来，AstrBot 仍会按上面的 L1 顺序直接连真实上游（不会「多装一个进程反而全崩」）。</div>
+      </div>
+    </section>
+    <section class="option-card" id="account-card" hidden>
+      <div class="section-label">账号登录 <span>用订阅账号，不用 API Key</span></div>
+      <div class="msg" id="account-intro"></div>
+      <label class="field"><span>账号备注（邮箱等，只用来给凭据文件命名）</span>
+        <input id="account_label" type="text" value="${esc(S.info.account_label || "")}" spellcheck="false" autocomplete="off" placeholder="比如 me@gmail.com，可留空"></label>
+      <label class="field" id="f-ai_account_credential"><span>粘贴 OAuth 凭据 JSON <em class="badge" id="b-ai_account_credential"></em></span>
+        <textarea id="ai_account_credential" rows="5" spellcheck="false" autocomplete="off" placeholder="把桥接生成的凭据文件完整 JSON 粘到这里"></textarea>
+        <div class="msg" id="m-ai_account_credential"></div></label>
+      <label class="field"><span>本地桥接端口</span>
+        <input id="bridge_port" type="text" value="${esc(String(S.info.bridge_port || 8317))}" spellcheck="false" autocomplete="off" placeholder="8317"></label>
+      <details class="help"><summary>怎么拿到凭据 JSON？</summary><div id="account-steps" style="white-space:pre-wrap"></div></details>
+      <div class="note" id="account-risk"></div>
+    </section>
     ${keyField("deepseek", "API Key（她的脑子）", "", "password", ph("deepseek", 'placeholder="sk-..."'))}
     <small class="field-hint" id="ai-key-hint">Key 只保存在本机，日志会脱敏。</small>
     <div class="section-label">更多能力 <span>可选，以后也能开启</span></div>
@@ -370,6 +597,12 @@ function pageKeys(repair = false, returnTo = null) {
     ${keyField("siliconflow", "硅基流动 API key（长期记忆）", HELP.siliconflow, "password", ph("siliconflow", ""))}
       </div>
     </section>
+    <section class="option-card">
+      <label class="option-toggle"><span><strong>安装表情包（可选，默认关）</strong><small>默认不下载：几百张图不进安装包，安装也更快、更不容易被 GitHub 抽风卡住。开启后才从资源广场下载；不开启时她不会尝试发图，也不会报「资源未安装」。装好后随时可在后台「插件 → meme_manager → 资源广场」补装</small></span><input type="checkbox" id="install_memes" ${S.info.install_memes === true ? "checked" : ""}></label>
+      <div class="option-fields" id="memes-fields" ${S.info.install_memes === true ? "" : "hidden"}>
+        <div class="msg">开启后会在第 3 页让你选要哪几套；安装时按需下载。想用自己的图，装好后直接发给她说「存一下」即可。</div>
+      </div>
+    </section>
     <div id="msg" class="msg bad" role="alert"></div>
     ${editing ? "" : `<div id="mini">${miniProgress()}</div>`}`,
     `<button id="back">${editing ? "返回" : "上一步"}</button>
@@ -381,6 +614,7 @@ function pageKeys(repair = false, returnTo = null) {
   const blankOk = (f) => saved.includes(f) && !val(f);
   const currentPreset = () => presets.find(x => x.id === (aiEl("ai_preset") ? aiEl("ai_preset").value : cur)) || p0;
   const needKey = () => {
+    if (isAccount(currentPreset())) return false;   // 账号登录不需要云端 API Key
     const b = val("ai_base_url").toLowerCase();
     const local = b.startsWith("http://127.0.0.1") || b.startsWith("http://localhost") || b.startsWith("http://[::1]");
     return currentPreset().need_key !== false && !local;
@@ -399,14 +633,144 @@ function pageKeys(repair = false, returnTo = null) {
     m.className = "msg" + (bad ? " bad" : "");
     m.textContent = msg || "";
   };
-  const state = { owner_qq: official, deepseek: false, doubao: false, siliconflow: false };
+  const state = { owner_qq: official, deepseek: false, doubao: false, siliconflow: false, account: false };
+  // ---- 备用模型回退链（L1）：routeData 是纯前端草稿，提交时才发给服务端 ----
+  let routeData = (Array.isArray(S.info.ai_routes) ? S.info.ai_routes : []).map(r => ({
+    id: String(r.id || ""), preset: String(r.preset || "custom"),
+    label: String(r.label || ""), base_url: String(r.base_url || ""),
+    model: String(r.model || ""), proxy: String(r.proxy || ""),
+    vision: !!r.vision, key: "", key_saved: !!r.key_saved,
+    // 记录打开页面时的厂商与保存状态：换到别家必须填新 Key，
+    // 中途又切回原厂商则恢复「沿用已保存」，别让用户白填一遍。
+    originPreset: String(r.preset || "custom"), originSaved: !!r.key_saved
+  }));
+  const routeList = $("#route-list"), routeAdd = $("#route-add");
+  const maxRoutes = Number(S.info.max_ai_routes || 8);
+  const renderRoutes = () => {
+    if (!routeList) return;
+    routeList.innerHTML = routeData.length
+      ? routeData.map((r, i) => routeCardHTML(r, i, presets, routeData.length)).join("")
+      : `<div class="msg">还没有备用模型。点下面的按钮加一条，主模型额度用完时她会自动按序号换过去。</div>`;
+    if (routeAdd) routeAdd.disabled = routeData.length >= maxRoutes;
+  };
+  const routeIsLocal = r => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(r.base_url || "");
+  const routesReady = () => routeData.every(r =>
+    /^https?:\/\/\S+$/i.test(r.base_url || "") && !!(r.model || "").trim() &&
+    (!!(r.key || "").trim() || r.key_saved || routeIsLocal(r)));
+  const checkRoute = async (r, card) => {
+    const badge = card.querySelector("[data-rbadge]"), msg = card.querySelector("[data-rmsg]");
+    const key = (r.key || "").trim();
+    if (!key) {
+      if (badge) { badge.className = "badge"; badge.textContent = ""; }
+      if (msg) { msg.className = "msg"; msg.textContent = r.key_saved ? "沿用已保存的 Key，不用重新验证。" : ""; }
+      return;
+    }
+    if (badge) { badge.className = "badge wait"; badge.textContent = "检查中…"; }
+    const res = await api("/api/check", { field: "route", value: key,
+      ai_preset: r.preset, ai_base_url: r.base_url, ai_model: r.model,
+      ai_proxy: r.proxy, vision: r.vision });
+    if (!card.isConnected) return;   // 期间被删掉 / 重排了，别把结果贴到新卡片上
+    if (badge) { badge.className = "badge " + (res.ok ? "ok" : "bad"); badge.textContent = res.ok ? "✓ 可以用" : "✗ 不对"; }
+    if (msg) { msg.className = "msg " + (res.ok ? "ok" : "bad"); msg.textContent = res.message || ""; }
+  };
+  if (routeList) {
+    routeList.oninput = (e) => {
+      const t = e.target, card = t.closest ? t.closest("[data-rid]") : null;
+      if (!card || !t.dataset || !t.dataset.rk) return;
+      const r = routeData.find(x => x.id === card.dataset.rid);
+      if (!r) return;
+      r[t.dataset.rk] = t.type === "checkbox" ? t.checked : (t.value || "").trim();
+      refresh();
+    };
+    routeList.onchange = (e) => {
+      const t = e.target, card = t.closest ? t.closest("[data-rid]") : null;
+      if (!card || !t.dataset || !t.dataset.rk) return;
+      const r = routeData.find(x => x.id === card.dataset.rid);
+      if (!r) return;
+      const k = t.dataset.rk;
+      if (k === "preset") {
+        const p = presets.find(x => x.id === t.value) || {};
+        r.base_url = p.base_url || ""; r.model = p.model || "";
+        r.vision = !!p.vision; r.label = p.label || "";
+        // 换了服务商，原来那把 Key 不属于这家；切回原厂商则继续沿用已保存的
+        r.key_saved = (t.value === r.originPreset) && r.originSaved;
+        renderRoutes(); refresh(); return;
+      }
+      if (k === "key") checkRoute(r, card);
+    };
+    routeList.onclick = (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-act]") : null;
+      if (!btn) return;
+      const card = btn.closest("[data-rid]");
+      if (!card) return;
+      const idx = routeData.findIndex(x => x.id === card.dataset.rid);
+      if (idx < 0) return;
+      const act = btn.dataset.act;
+      if (act === "del") routeData.splice(idx, 1);
+      else if (act === "up" && idx > 0)
+        [routeData[idx - 1], routeData[idx]] = [routeData[idx], routeData[idx - 1]];
+      else if (act === "down" && idx < routeData.length - 1)
+        [routeData[idx + 1], routeData[idx]] = [routeData[idx], routeData[idx + 1]];
+      renderRoutes(); refresh();
+    };
+  }
+  const l3Enable = $("#l3_enable"), l3Fields = $("#l3-fields");
+  const l3Ready = () => !l3Enable || !l3Enable.checked ||
+    (/^\d{4,5}$/.test(val("l3_port")) && /^\d{1,2}$/.test(val("l3_attempts")) &&
+     Number(val("l3_port")) >= 1024 && Number(val("l3_attempts")) >= 1 &&
+     Number(val("l3_attempts")) <= 20);
+  if (l3Enable) l3Enable.onchange = () => {
+    if (l3Fields) l3Fields.hidden = !l3Enable.checked;
+    refresh();
+  };
+  ["l3_port", "l3_attempts"].forEach(id => {
+    if ($("#" + id)) $("#" + id).oninput = () => refresh();
+  });
+  if (routeAdd) routeAdd.onclick = () => {
+    if (routeData.length >= maxRoutes) return;
+    const used = new Set(routeData.map(r => r.id));
+    let i = 2; while (used.has("r" + i)) i++;
+    const p = presets.find(x => (x.tier || "") === "permanent" &&
+      x.auth_mode !== "account" && !x.disabled && x.group !== "model") || presets[0];
+    routeData.push({ id: "r" + i, preset: p.id, label: p.label || "",
+      base_url: p.base_url || "", model: p.model || "", proxy: "",
+      vision: !!p.vision, key: "", key_saved: false,
+      originPreset: p.id, originSaved: false });
+    renderRoutes(); refresh();
+  };
+  // 选到账号登录预设时：隐藏 API Key、显示账号填写框、把 Base URL 锁到本机桥接。
+  const syncAccountCard = (p) => {
+    const card = $("#account-card"), api = $("#f-deepseek"), keyHint = $("#ai-key-hint");
+    const acc = isAccount(p);
+    if (card) card.hidden = !acc;
+    if (api) api.hidden = acc;
+    if (keyHint) keyHint.hidden = acc;
+    if (aiEl("ai_base_url")) aiEl("ai_base_url").readOnly = acc;
+    if (!acc) return;
+    const port = (val("bridge_port") || String(p.bridge_port || 8317)).replace(/\D/g, "") || "8317";
+    if (aiEl("ai_base_url")) aiEl("ai_base_url").value = "http://127.0.0.1:" + port + "/v1";
+    if (aiEl("ai_model")) aiEl("ai_model").value = p.model || "";
+    if ($("#bridge_port")) $("#bridge_port").value = port;
+    const intro = $("#account-intro");
+    if (intro) intro.textContent = S.info.bridge_available === false
+      ? "⚠ 这个安装包没有内置桥接程序，账号登录会在安装时提示；建议改用普通 API Key，或按 README 重新构建带桥接的包。"
+      : (S.info.bridge_saved ? "已保存过凭据，留空就不改；要换账号请粘贴新的 JSON 全文。" : "把在有浏览器的设备上授权得到的凭据 JSON 全文粘进来。");
+    const steps = $("#account-steps"), risk = $("#account-risk"), ta = $("#ai_account_credential");
+    if (steps) steps.textContent = p.account_steps || "";
+    if (risk) risk.textContent = (p.account_caveat ? p.account_caveat + "\n" : "") + (p.account_disclaimer || "");
+    if (ta) ta.placeholder = S.info.bridge_saved ? "已保存，不用改就留空" : "把桥接生成的凭据文件完整 JSON 粘到这里";
+  };
   const refresh = () => {
     const hint = aiEl("ai-key-hint");
     if (hint) hint.textContent = needKey() ? "Key 只保存在本机（DPAPI 加密），日志会脱敏。" : "本机模型服务通常不需要 Key，留空也能继续。";
     if (!aiReady()) markAi("接口地址要写成 http:// 或 https:// 开头的完整地址，模型名也要填；代理填端口（如 10808）或 http:// 开头的完整地址。", true);
+    else if (!routesReady()) markAi("备用模型还没填完：每条都要有接口地址、模型名，以及 API Key（本机服务可留空、已保存的留空即可）。不需要就点 ✕ 删掉。", true);
+    else if (!l3Ready()) markAi("智能额度路由：本机网关端口要填 1024–65535，尝试次数填 1–20。", true);
     else if (aiEl("m-ai")?.className?.includes("bad")) markAi("");
-    const okAi = aiReady() && (state.deepseek || blankOk("deepseek") || !needKey());
-    $("#go").disabled = !state.owner_qq || !okAi ||
+    const acc = isAccount(currentPreset());
+    const accOk = !acc || state.account || blankOk("ai_account_credential") || S.info.bridge_saved === true;
+    const okAi = aiReady() && (acc ? accOk : (state.deepseek || blankOk("deepseek") || !needKey()));
+    $("#go").disabled = !state.owner_qq || !okAi || !routesReady() || !l3Ready() ||
       ($("#memory_enabled").checked && !(state.siliconflow || blankOk("siliconflow"))) ||
       ($("#voice_enabled").checked && !(state.doubao || (blankOk("app_id") && blankOk("token")))) ||
       (official && !((/^\d+$/.test($("#official_appid").value.trim()) || blankOk("official_appid")) &&
@@ -421,9 +785,12 @@ function pageKeys(repair = false, returnTo = null) {
     refresh();
   };
   const check = async (field) => {
-    const badgeId = field === "doubao" ? "app_id" : field;
+    const badgeId = field === "doubao" ? "app_id" : field === "account" ? "ai_account_credential" : field;
+    const currentValue = field === "account" ? val("ai_account_credential") : val(field);
     let body;
-    if (field === "deepseek") {
+    if (field === "account") {
+      body = { field, value: currentValue };
+    } else if (field === "deepseek") {
       body = { field, value: val("deepseek"),
                ai_preset: aiEl("ai_preset") ? aiEl("ai_preset").value : cur,
                ai_base_url: val("ai_base_url") || base0,
@@ -451,7 +818,7 @@ function pageKeys(repair = false, returnTo = null) {
        val("ai_proxy") !== (body.ai_proxy || "") ||
        (aiEl("ai_preset") && aiEl("ai_preset").value !== body.ai_preset));
     if ($("#" + badgeId) !== originalInput || staleAi || (field === "doubao"
-      ? val("app_id") !== body.app_id || val("token") !== body.token : val(field) !== body.value)) return;
+      ? val("app_id") !== body.app_id || val("token") !== body.token : currentValue !== body.value)) return;
     state[field] = !!r.ok;
     setBadge(badgeId, r.ok ? "ok" : "bad", r.ok ? r.message : `检查饭票时遇到了问题：${r.message || "请检查后重试。"}`);
     if (field === "deepseek") markAi(r.ok ? "" : (r.message || ""), !r.ok);
@@ -476,29 +843,45 @@ function pageKeys(repair = false, returnTo = null) {
     $("#" + f).oninput = () => { state.doubao = false; setBadge("app_id", "", ""); refresh(); };
     $("#" + f).onchange = () => check("doubao");
   });
+  renderPresetDetail(currentPreset());
+  renderRoutes();
+  syncAccountCard(currentPreset());
+  refresh();
   if (aiEl("ai_preset")) aiEl("ai_preset").onchange = () => {
     const p = currentPreset();
+    const t = p.tier || (p.region === "local" ? "local" : "paid");
+    renderPresetDetail(p);
     if (aiEl("ai_base_url")) aiEl("ai_base_url").value = p.base_url || "";
     if (aiEl("ai_model")) aiEl("ai_model").value = p.model || "";
     // 视觉预设自动勾「需要看图」；切到别的预设按默认值重置，用户仍可手动改。
     if (aiEl("ai_vision")) aiEl("ai_vision").checked = !!p.vision;
     state.deepseek = false; setBadge("deepseek", "", "");
+    state.account = false; setBadge("ai_account_credential", "", "");
+    syncAccountCard(p);
     let hint;
-    if (p.group === "model") {
+    if (isAccount(p)) {
+      hint = "账号登录：不用填 API Key，把授权得到的凭据 JSON 粘到下面的框里，安装时会自动启动本机桥接并验证模型能应答。"
+        + (p.note ? " " + p.note : "") + (p.account_caveat ? " 风险：" + p.account_caveat : "");
+    } else if (p.group === "model") {
       hint = `本地小模型：点「下一步」后安装程序会自动装 Ollama、启动服务并拉取这个模型，不用你敲命令。万一网络拉不动，再手动跑 ${p.pull || "ollama pull <模型名>"}。`;
       if (p.vram) hint += ` 显存：${p.vram}。`;
       if (p.note) hint += ` ${p.note}`;
-      if (p.tools) hint += " 支持工具调用，可以勾上「让她能主动发表情包」。";
+      if (p.tools) hint += " 支持工具调用。";
       if (p.vision) hint += " 已自动勾上「这个模型需要看图」；安装时会用多模态数组验证应答。纯文本模型千万别勾。";
       if (p.help) hint += ` 模型主页：${p.help}。`;
+    } else if (t === "expired") {
+      hint = `⚠ 这个入口已停用，别选。${p.caveat || ""} 替代：${p.alt || "见下方「怎么填」里的避坑清单"}。`;
     } else {
       hint = p.help ? `去 ${p.help} 申请 Key；也可以直接改上面的地址和模型名。` : "填你自己的接口地址和模型名。";
-      if (p.free) hint += ` 这家有免费层：${p.free}。`;
-      if (p.note) hint += ` ${p.note}`;
+      if (t === "permanent" && p.free) hint += ` ① 长期免费层：${p.free}。`;
+      else if ((t === "grant" || t === "trial") && p.free) hint += ` ⚠ 非永久免费（${AI_TIER_LABEL[t]}），别写进长期配置：${p.free}。`;
+      else if (p.free) hint += ` ${p.free}。`;
+      if (p.caveat) hint += " 额度、能力、实名/绑卡等前置条件见上方详情卡片。";
+      if (p.endpoint_unverified) hint += " 地址和模型名请以控制台当日值为准。";
       if (p.vision) hint += " 这个预设需要看图，记得勾「这个模型需要看图」。";
       if ((p.region || "cn") === "overseas" && !val("ai_proxy")) hint += " 海外服务在国内通常要填下面的运行时代理端口。";
     }
-    markAi(hint, false);
+    markAi(hint, t === "expired");
     refresh();
   };
   ["ai_base_url", "ai_model", "ai_proxy"].forEach((id) => {
@@ -509,6 +892,24 @@ function pageKeys(repair = false, returnTo = null) {
   });
   if (aiEl("ai_vision")) aiEl("ai_vision").onchange = () => {
     state.deepseek = false; setBadge("deepseek", "", ""); refresh();
+  };
+  if ($("#install_memes")) $("#install_memes").onchange = () => {
+    const box = $("#memes-fields");
+    if (box) box.hidden = !$("#install_memes").checked;
+    refresh();
+  };
+  if ($("#ai_account_credential")) {
+    $("#ai_account_credential").oninput = () => {
+      state.account = false; setBadge("ai_account_credential", "", ""); refresh();
+    };
+    $("#ai_account_credential").onchange = () => check("account");
+  }
+  if ($("#bridge_port")) $("#bridge_port").oninput = () => {
+    if (isAccount(currentPreset()) && aiEl("ai_base_url")) {
+      const port = String(parseInt(val("bridge_port"), 10) || 8317);
+      aiEl("ai_base_url").value = "http://127.0.0.1:" + port + "/v1";
+    }
+    refresh();
   };
   $("#back").onclick = returnTo || (repair === true && S.mode === "install" ? pageTasks : editing ? pageStatus : pagePath);
   $("#go").onclick = async () => {
@@ -521,6 +922,18 @@ function pageKeys(repair = false, returnTo = null) {
       ai_base_url: val("ai_base_url") || base0, ai_model: val("ai_model") || model0,
       ai_proxy: val("ai_proxy"), vision: aiEl("ai_vision") ? aiEl("ai_vision").checked : false,
       meme_llm: aiEl("meme_llm") ? aiEl("meme_llm").checked : false,
+      install_memes: $("#install_memes") ? $("#install_memes").checked : false,
+      ai_account_credential: val("ai_account_credential"), account_label: val("account_label"),
+      bridge_port: val("bridge_port"),
+      ai_routes: routeData.map(r => ({ id: r.id, preset: r.preset, label: r.label,
+        base_url: r.base_url, model: r.model, key: r.key, proxy: r.proxy, vision: r.vision })),
+      smart_quota_router: {
+        enable: $("#l3_enable") ? $("#l3_enable").checked : false,
+        port: val("l3_port") || "8318",
+        max_upstream_attempts: Number(val("l3_attempts") || 6),
+        sticky_session: $("#l3_sticky") ? $("#l3_sticky").checked : true,
+        probe_max_tokens: 8,
+        stream_first_chunk_timeout_ms: 500 },
       memory: $("#memory_enabled").checked ? "2" : "0", voice: $("#voice_enabled").checked ? "3" : "0" });
     if (r.ok) {
       S.info = await api("/api/info");
@@ -529,6 +942,8 @@ function pageKeys(repair = false, returnTo = null) {
     $("#go").textContent = editing ? "保存并重启她" : "下一步";
     let aiErr = "";
     for (const [k, msg] of Object.entries(r.errors || {})) {
+      if (k === "ai_account_credential") { setBadge("ai_account_credential", "bad", msg); continue; }
+      if (k === "bridge_port") { aiErr += (aiErr ? "；" : "") + msg; continue; }
       if (k.startsWith("ai_")) { aiErr += (aiErr ? "；" : "") + msg; continue; }
       setBadge(k === "doubao" ? "app_id" : k, "bad", msg);
     }
@@ -544,10 +959,17 @@ const MEME_NAMES = { "blue-fat-fish-meme-pack": "蓝色鲸鱼表情包（157 张
 function pageProfile() {
   S.page = 2;
   const p = S.info.profile;
+  const installMemes = S.info.install_memes === true;
   const presets = S.info.voice_presets.map((v, i) =>
     `<button class="chip${v.voice === p.voice ? " on" : ""}" data-i="${i}" type="button">${esc(v.name)}</button>`).join("");
-  const memes = Object.entries(p.memes).map(([id, on]) =>
+  const memes = Object.entries(p.memes || {}).map(([id, on]) =>
     `<label><input type="checkbox" data-meme="${esc(id)}" ${on ? "checked" : ""}> ${esc(MEME_NAMES[id] || id)}</label>`).join("");
+  // 默认不装表情包：连勾选框都不渲染，避免「至少留一套」把用户卡住。
+  const memeBlock = installMemes
+    ? `<div class="field"><span style="font-weight:600">表情包（已开启安装，至少留一套）</span><div class="checks">${memes}</div>
+         <div class="msg">安装时会从资源广场下载这几套；想用自己的图，装好后直接发给她说「存一下」。</div></div>`
+    : `<div class="field"><span style="font-weight:600">表情包</span>
+         <div class="msg">默认不安装：不下载几百张图，安装包更小，她也不会尝试发图或报「资源未安装」。想用可回上一步在「更多能力」里开启，或装好后到后台「插件 → meme_manager → 资源广场」补装。</div></div>`;
   shell(2, "她是什么样的", "都有默认值，不想改直接点「下一步」。以后在「启动 QQBotAI」里也能改。", `
     <label class="field"><span>名字</span><input id="name" type="text" maxlength="20" value="${esc(p.name)}"></label>
     <label class="field"><span>性格（直接用大白话改）</span><textarea id="persona" rows="7">${esc(p.persona)}</textarea></label>
@@ -557,8 +979,7 @@ function pageProfile() {
       <div class="row" style="gap:8px">${presets}</div>
       <div class="msg" id="m-voice"></div></label>
     <audio id="player" hidden></audio>
-    <div class="field"><span style="font-weight:600">表情包（至少留一套）</span><div class="checks">${memes}</div>
-      <div class="msg">想加自己的图：装好后在 QQ 里直接发给她说「存一下」，或者在后台的表情包管理里上传。</div></div>
+    ${memeBlock}
     <div id="msg" class="msg bad" role="alert"></div>
     ${S.mode === "status" ? "" : `<div id="mini">${miniProgress()}</div>`}`,
     `<button id="back">上一步</button><button class="primary" id="go">${S.mode === "status" ? "保存并重启她" : "下一步"}</button>`);
@@ -586,7 +1007,7 @@ function pageProfile() {
     a.play();
   };
   const collect = () => {
-    const memes = {};
+    const memes = { ...(p.memes || {}) };
     document.querySelectorAll("[data-meme]").forEach((c) => (memes[c.dataset.meme] = c.checked));
     return { name: $("#name").value.trim(), persona: $("#persona").value, voice: $("#voice").value.trim(), memes };
   };
@@ -1096,7 +1517,9 @@ function statusView(s, official) {
   else if (["need_scan", "scanned", "error"].includes(s.login)) [text, dot] = ["需要扫码登录", "wait"];
   else if (s.login === "offline") [text, dot] = ["QQ 已断开，等待重新连接", "wait"];
   else [text, dot] = ["正在确认 QQ 连接…", "wait"];
-  return { text, dot, known: true, running, reconnect: official && running && !s.starting && (s.qq_connection !== "ready" || !!s.connection_error), canAutoStart: !s.stopped && !s.astrbot && !s.napcat && !s.starting && s.login !== "online" && !s.error };
+  // 绝不自动启动：双击 QQBotAI / 开机 / 打开状态页都只显示状态，
+  // 一切服务都必须由用户亲手点「让她上线」。canAutoStart 恒为 false。
+  return { text, dot, known: true, running, reconnect: official && running && !s.starting && (s.qq_connection !== "ready" || !!s.connection_error), canAutoStart: false, manualStartRequired: !!s.manual_start_required && !running };
 }
 
 async function pageStatus() {
@@ -1104,11 +1527,13 @@ async function pageStatus() {
   S.page = -1;
   S.info = await api("/api/info");
   const name = S.info.profile?.name || "小Q";
-  shell(-1, esc(name), "她住在你电脑里。关掉这个窗口不影响她在线。", `
+  shell(-1, esc(name), "她住在你电脑里。不做开机自启动：每次都要双击 QQBotAI 打开这个页面，再亲手点「让她上线」。", `
     ${localModelHint()}
     <div class="status-card"><div class="status-big" role="status"><span class="dot" id="sdot"></span><span id="stext">正在检查状态…</span></div>
-      <div class="note" id="lmrel" hidden>本地模型已暂停，显存已释放。点「让她上线」会自动重新启用。</div>
-      <p>「暂停聊天」会停掉机器人，并一起卸载本地模型、释放显存（打游戏更省心），本窗口保留；「全部停止并退出」还会关掉控制程序。直接关窗口会让机器人继续运行。</p>
+      <div class="note" id="manual-hint" hidden>所有服务都停着。开机、双击图标、打开这个页面都不会自动启动；点下面的「让她上线」才会正式启动。</div>
+      <div class="note" id="lmrel" hidden>本地模型已暂停，显存已释放。点「让她上线」会重新启用。</div>
+      <div class="note" id="router-hint" hidden></div>
+      <p>「暂停聊天」会停掉机器人，并一起卸载本地模型、停掉智能路由网关、释放显存（打游戏更省心），本窗口保留；「全部停止并退出」还会关掉控制程序。本包不写注册表启动项、启动文件夹或计划任务，电脑重启后不会自己跑起来。</p>
       <div class="acts"><button class="primary big" id="up" disabled>让她上线</button><button class="big" id="down" disabled>暂停聊天</button><button id="quit">全部停止并退出</button></div></div>
     <div id="sqr" hidden>${qrBlock()}</div>
     <div id="serr" class="msg bad" role="alert"></div>
@@ -1133,7 +1558,9 @@ async function pageStatus() {
     const controls = ["up", "down", "diagnose", "edit-keys", "edit-prof", "switch-qq", "quit", "uninstall"];
     controls.forEach(id => $("#" + id).disabled = true);
     $("#stext").textContent = text;
-    const result = await api(path, {});
+    // 唯一的启动入口：后端只认用户亲手点「让她上线」带上来的 manual=true，
+    // 打开状态页 / 刷新 / 轮询 / 开机都不会隐式启动任何服务。
+    const result = await api(path, path === "/api/start" ? { manual: true } : {});
     actionPending = false;
     if ($("#stext") !== anchor) return result;
     controls.forEach(id => $("#" + id).disabled = false);
@@ -1229,6 +1656,21 @@ async function pageStatus() {
       if (lmrel) lmrel.hidden = !pausedLocal;
       const lmhint = $("#lmhint");
       if (lmhint) lmhint.hidden = pausedLocal;
+      const manualHint = $("#manual-hint");
+      if (manualHint) manualHint.hidden = !view.manualStartRequired;
+      const routerHint = $("#router-hint");
+      if (routerHint) {
+        const rs = s.router_status || {};
+        routerHint.hidden = !rs.enabled;
+        if (rs.enabled) {
+          const pools = (rs.summary && rs.summary.pools) || [];
+          const unavailable = pools.filter(p => p.state && p.state !== "ACTIVE");
+          routerHint.innerHTML = rs.ok
+            ? `智能额度路由（L3）运行中 · 端口 ${esc(String(rs.port))} · ${pools.length} 个额度池` +
+              (unavailable.length ? ` · <b>${unavailable.length} 个暂不可用</b>（会自动切到其它模型）` : " · 全部可用")
+            : `智能额度路由（L3）已开启但网关没响应（端口 ${esc(String(rs.port))}）；AstrBot 仍会按备用模型顺序直连，不影响聊天。点「让她上线」可重新拉起。`;
+        }
+      }
       $("#serr").textContent = actionError || s.error || s.connection_error || "";
       $("#up").disabled = view.running && !reconnect || s.starting || s.login === "online" && !s.napcat;
       $("#down").disabled = !s.astrbot && !s.napcat && !s.starting;
@@ -1237,7 +1679,8 @@ async function pageStatus() {
       if (needQR) qr.update({ status: s.login, error: s.login_error, qr_revision: s.qr_revision });
       if (initial) {
         initial = false;
-        if (view.canAutoStart) await api("/api/start", {});
+        // 以前这里会按 canAutoStart 隐式调 /api/start。已按需求移除：
+        // 不做开机自启动，打开状态页也不启动，只有点「让她上线」才启动。
       }
     } finally { busy = false; }
   };
@@ -1294,7 +1737,7 @@ function renderApplying() {
   const ul = $("#tasks");
   if (!ul || !p) return;
   // 只列这次重跑的几步，解压之类早就做完的不用再刷一遍
-  const keys = ["configs", "astrbot", "napcat", "import", "login"];
+  const keys = ["configs", "account_bridge", "local_model", "astrbot", "napcat", "import", "login"];
   ul.innerHTML = p.steps.filter((s) => keys.includes(s.key)).map((s) => `
     <li class="${s.status}"><span class="ic">${ICON[s.status]}</span><div>${esc(s.title)}
       ${s.status === "error" ? `<div class="t-msg" style="white-space:pre-wrap">${esc(s.message)}</div>` : ""}
@@ -1305,6 +1748,8 @@ function renderApplying() {
 // ---------------- 入口 ----------------
 (async () => {
   S.info = await api("/api/info");
+  // 版本号由 app/version.py 单一来源下发，升级时不用再改前端 HTML
+  if (S.info?.app_version) document.title = `QQBotAI v${S.info.app_version} 一键包`;
   if (!S.info || !S.info.mode) {
     $("#app").innerHTML = `<div class="shell"><main class="main"><h1>出错了</h1><p class="sub" style="white-space:pre-wrap">${esc(S.info?.message || "打不开安装程序")}</p></main></div>`;
     return;

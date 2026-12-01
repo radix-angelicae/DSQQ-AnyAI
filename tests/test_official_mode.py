@@ -69,11 +69,11 @@ class OfficialModeTests(unittest.TestCase):
     def test_unbound_official_config_never_grants_admin(self):
         configs.write_astrbot_config(self.root, ports={"dashboard": 6185, "onebot": 6199},
                                      secrets=configs.new_secrets(), deepseek_key="sk", platform="official",
-                                     owner_openid="DAFEIYU_UNBOUND_OWNER")
+                                     owner_openid="QQBOTAI_UNBOUND_OWNER")
         data = json.loads((self.root / "cmd_config.json").read_text("utf-8"))
         self.assertTrue(data["platform_settings"]["enable_id_white_list"])
-        self.assertIn("dafeiyu:FriendMessage:DAFEIYU_UNBOUND_OWNER", data["platform_settings"]["id_whitelist"])
-        self.assertNotIn("DAFEIYU_UNBOUND_OWNER", data.get("admins_id", []))
+        self.assertIn("dafeiyu:FriendMessage:QQBOTAI_UNBOUND_OWNER", data["platform_settings"]["id_whitelist"])
+        self.assertNotIn("QQBOTAI_UNBOUND_OWNER", data.get("admins_id", []))
 
     def test_new_official_install_allows_unbound_owner(self):
         result = self.app.handle_keys({"deepseek": "sk-test", "memory": "0", "voice": "0",

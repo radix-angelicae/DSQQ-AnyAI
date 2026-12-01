@@ -148,7 +148,7 @@ class ServerTest(unittest.TestCase):
         self.assertFalse(self.call('/api/recover', {'action': 'restore_backup'})[1]['ok'])
 
     def test_path_endpoint_rejects_chinese(self):
-        _, r = self.call("/api/path", {"path": "D:\\QQBotAI"})
+        _, r = self.call("/api/path", {"path": "D:\\中文目录"})
         self.assertFalse(r["ok"])
         self.assertIn("中文", r["message"])
 
@@ -191,7 +191,12 @@ class ServerTest(unittest.TestCase):
         self.call("/api/keys", self.keys())
         _, info = self.call("/api/info")
         bad = dict(info["profile"], memes={k: False for k in info["profile"]["memes"]})
+        # 表情包默认不安装：一套都不勾是合法的，不能再报「至少留一套」
+        self.assertTrue(self.call("/api/profile", bad)[1]["ok"])
+        # 只有明确开启安装，才要求至少勾一套（直接切开关，不重发 /api/keys）
+        self.app.state.data["install_memes"] = True
         self.assertFalse(self.call("/api/profile", bad)[1]["ok"])
+        self.app.state.data["install_memes"] = False
         self.assertTrue(self.call("/api/profile", info["profile"])[1]["ok"])
         deadline = time.monotonic() + 3
         while not self.call("/api/progress")[1]["finished"] and time.monotonic() < deadline:

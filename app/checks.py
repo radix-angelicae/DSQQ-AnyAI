@@ -20,7 +20,7 @@ DEFAULT_VOICE = "一个憨萌软糯的小女生，声音甜甜的、有点奶，
 
 
 def default_install_path() -> str:
-    """新安装默认目录。旧版装在 D:\\DaFeiYu 的实例由 store.last_install 兼容读回。"""
+    """新安装默认目录。旧版实例由 store.last_install 兼容识别，但绝不回填到路径框。"""
     return "D:\\QQBotAI" if os.path.exists("D:\\") else "C:\\QQBotAI"
 
 

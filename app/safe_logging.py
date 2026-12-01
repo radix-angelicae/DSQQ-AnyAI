@@ -8,7 +8,7 @@ from pathlib import Path
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_LINE = 16 * 1024
-_HEADER_BYTES = b"# DaFeiYu sanitized log v1\n"
+_HEADER_BYTES = b"# QQBotAI sanitized log v1\n"
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 _SECRET = re.compile(r'''(?i)(\b(?:api[_ -]?key|access[_ -]?(?:token|key)|app[_ -]?secret|[\w-]*(?:secret|password|passwd|token)|pwd|key|credential|authorization)\b["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&}\]]+)''')
 _ACCOUNT = re.compile(r'''(?i)(\b(?:qq|uin|openid|user[_ -]?id|group[_ -]?id|owner[_ -]?qq|nick(?:name)?)\b["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&}\]]+)''')

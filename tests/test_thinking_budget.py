@@ -36,9 +36,21 @@ class ExtraBodyTest(unittest.TestCase):
     def test_non_thinking_or_cloud_untouched(self):
         for m, u in (("qwen2.5:7b", LOCAL), ("glm-4-9b:chat", LOCAL),
                      ("qwen3:8b", "https://api.deepseek.com/v1"),
-                     ("qwen3:8b", "")):
+                     ("qwen3:8b", ""),
+                     # -instruct 是独立权重、不写思维链，别按 qwen3 前缀误补预算
+                     ("qwen3-vl:8b-instruct", LOCAL),
+                     ("qwen3-vl:4b-instruct", LOCAL),
+                     ("qwen3:4b-instruct", LOCAL),
+                     ("qwen2.5vl:3b", LOCAL)):
             with self.subTest(m=m, u=u):
                 self.assertEqual(configs.custom_extra_body_for(m, u), {})
+
+    def test_small_thinking_models_still_get_budget(self):
+        """不带 -instruct 的 Qwen3 小模型仍是 thinking 版，预算要给。"""
+        for m in ("qwen3:4b", "qwen3:1.7b", "qwen3:0.6b"):
+            with self.subTest(m=m):
+                self.assertEqual(configs.custom_extra_body_for(m, LOCAL),
+                                 {"max_tokens": configs.LOCAL_THINKING_MAX_TOKENS})
 
 
 class WriteAndVerifyTest(unittest.TestCase):

@@ -68,7 +68,7 @@ def set_connection(status, root=None, pid=None):
         with tmp.open('x', encoding='utf-8') as f:
             json.dump({'status': status, 'pid': pid, 'birth': birth}, f)
         os.replace(tmp, directory / 'connection.json')
-        print(time.strftime('%Y-%m-%d %H:%M:%S ') + '[INFO] [DaFeiYu connection] status=' + status, flush=True)
+        print(time.strftime('%Y-%m-%d %H:%M:%S ') + '[INFO] [QQBotAI connection] status=' + status, flush=True)
     except OSError:
         pass
     finally:
@@ -159,7 +159,7 @@ def _record(root, data, result):
             pass
     # Only fixed codes go to the runtime log, never credentials, text or identities.
     try:
-        print(time.strftime('%Y-%m-%d %H:%M:%S ') + '[INFO] [DaFeiYu binding] result=' + result, flush=True)
+        print(time.strftime('%Y-%m-%d %H:%M:%S ') + '[INFO] [QQBotAI binding] result=' + result, flush=True)
     except (OSError, AttributeError):
         pass
 

@@ -59,7 +59,7 @@ class DiagnosticsTests(unittest.TestCase):
         logs.mkdir()
         (logs / "astrbot.log").write_text(
             "Traceback (most recent call last):\n"
-            "  File \"D:\\DaFeiYu\\astrbot\\runtime_bootstrap.py\", line 7, in <module>\n"
+            "  File \"D:\\QQBotAI\\astrbot\\runtime_bootstrap.py\", line 7, in <module>\n"
             "    from astrbot.utils.http_ssl_common import build_ssl_context_with_certifi\n"
             "ModuleNotFoundError: No module named 'astrbot'\n", encoding="utf-8")
         report = diagnostics.inspect(self.root)

@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import account_bridge as bridge
+import ai_router
+import ai_routes
 import configs
 import import_results
 import personalize
@@ -298,8 +301,22 @@ def step_configs(ctx: Ctx) -> None:
     platform = st.data.get("platform", "napcat")
     # 旧安装没有 ai_* 字段：留空表示用默认的 DeepSeek 预设，不会把配置写坏。
     opt = lambda v: v if v else None
+    # 账号登录没有云端 API Key：AstrBot 用本机桥接自己的 api-key 访问 127.0.0.1。
+    ai_key = st.get_secret("bridge_api_key") if bridge.is_account_preset(
+        configs.preset(st.data.get("ai_preset") or "deepseek")) else st.get_secret("deepseek")
+    # L1 多模型回退链：每条备用的 Key 单独走 DPAPI，安装期临时取回交给配置写入，
+    # 不写回 state.json（那里是明文）。日志只记编号 / 厂商 / 模型 / 额度口径。
+    routes = [dict(r, key=ai_routes.resolve_key(r, st.get_secret, ai_key))
+              for r in (st.data.get("ai_routes") or []) if isinstance(r, dict)]
+    router_cfg = ai_router.default_config()
+    router_cfg.update(st.data.get("smart_quota_router") or {})
+    router_cfg["port"] = ai_router.normalize_port(router_cfg.get("port"))
+    router_cfg["enable"] = bool(router_cfg.get("enable"))
+    ai_router.write_config(ctx.layout.root, router_cfg)
     configs.write_astrbot_config(ctx.layout.astrbot_data, ports=st.data["ports"], secrets=sec,
-                                 ai_key=st.get_secret("deepseek"),
+                                 ai_key=ai_key, ai_routes=routes,
+                                 router_mode=router_cfg["enable"],
+                                 router_port=router_cfg["port"],
                                  ai_preset=st.data.get("ai_preset") or "deepseek",
                                  ai_base_url=opt(st.data.get("ai_base_url")),
                                  ai_model=opt(st.data.get("ai_model")),
@@ -314,6 +331,12 @@ def step_configs(ctx: Ctx) -> None:
                                  owner_openid=keys.get("owner_qq") or st.data.get("owner_qq", ""))
     if platform == "napcat":
         configs.write_napcat_config(ctx.layout.napcat_work, ports=st.data["ports"], secrets=sec)
+    if routes:
+        ctx.log("AI 备用模型回退链（主模型失败时按顺序自动切换）：" +
+                " → ".join(ai_routes.log_line(r) for r in routes))
+    if router_cfg["enable"]:
+        ctx.log(f"L3 智能额度路由已开启：本机网关端口 {router_cfg['port']}，"
+                "失败时仍保留 L1 真实上游回退链")
     st.data["owner_qq"] = keys.get("owner_qq") or st.data.get("owner_qq")
     # 预建 data/logs 并试写，避免 WebUI 导出诊断包时 PermissionError。
     ok, why = configs.ensure_data_writable(ctx.layout.astrbot_data)
@@ -323,6 +346,121 @@ def step_configs(ctx: Ctx) -> None:
         ctx.log(f"注意：AstrBot 数据目录不可写（{why}）。WebUI 导出诊断包可能失败，"
                 "请用与安装时相同的 Windows 身份启动，或给该目录当前用户完全控制权限。")
     st.save()
+
+
+def step_account_bridge(ctx: Ctx) -> None:
+    """账号登录模式：写桥接配置与凭据、拉起本机代理、验证模型真的能应答。
+
+    非账号模式直接跳过。失败会中断安装并给出可操作的中文原因——
+    这种情况下 AstrBot 指向 127.0.0.1 却没人监听，硬放行只会得到「装好了但不会回话」。
+    """
+    st = ctx.state
+    preset = configs.preset(st.data.get("ai_preset") or "deepseek")
+    if not bridge.is_account_preset(preset):
+        return
+    exe = ctx.layout.root / "bridge" / bridge.EXE_NAME
+    if not exe.is_file():
+        raise InstallError(
+            "这个安装包没有内置账号登录所需的桥接程序（bridge/cli-proxy-api.exe）。\n"
+            "请重新下载带桥接的新版一键包，或改用普通 API Key 服务商；"
+            "也可以按 README「账号登录」章节把桥接压缩包放进 downloads/ 后重新构建。")
+    port = st.data.get("bridge_port") or preset.get("bridge_port") or bridge.DEFAULT_PORT
+    try:
+        port = bridge.normalize_port(port)
+    except ValueError as e:
+        raise InstallError(str(e))
+    api_key = st.get_secret("bridge_api_key")
+    if not api_key:
+        import secrets as _secrets
+        api_key = _secrets.token_urlsafe(24)
+        st.set_secret("bridge_api_key", api_key)
+        st.save()
+    try:
+        paths = bridge.write_files(
+            ctx.layout.root, preset=preset,
+            credential=st.get_secret("account_credential"),
+            label=st.data.get("account_label", ""), port=port, api_key=api_key,
+            proxy_url=st.data.get("bridge_proxy") or "")
+    except (ValueError, OSError) as e:
+        raise InstallError(f"写入账号凭据失败：{e}。重新打开向导粘贴一次凭据即可，其他数据不受影响。")
+    ctx.log(f"已写入账号凭据 {paths['credential'].name} 与 {paths['config'].name}（只在本机）")
+    # 重跑时先停旧进程，确保新 config.yaml / 凭据一定生效。
+    try:
+        services.stop(st, "bridge", layout=ctx.layout)
+    except (OSError, RuntimeError):
+        pass
+    try:
+        pid = services.start_account_bridge(ctx.layout, st)
+        ctx.log(f"本机桥接已启动：PID={pid}，端口 {port}")
+    except (OSError, FileNotFoundError) as e:
+        raise InstallError(f"本机桥接没能启动：{e}。详情见 logs/bridge.log。")
+    import urllib.request
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 回环强制直连
+    model = st.data.get("ai_model") or preset["model"]
+    deadline, last = time.monotonic() + 90, ""
+    while time.monotonic() < deadline:
+        ctx.check_cancelled()
+        ok, msg = bridge.probe(port, api_key, model, opener=direct.open, timeout=8)
+        if ok:
+            ctx.log("账号登录：" + msg)
+            st.data["bridge_status"] = {"ok": True, "message": msg, "port": port}
+            st.save()
+            return
+        last = msg
+        time.sleep(2)
+    st.data["bridge_status"] = {"ok": False, "message": last, "port": port}
+    st.save()
+    raise InstallError(
+        f"账号登录没验证通过：{last}\n"
+        "多半是凭据过期 / 订阅不含用量 / 国内网络没配代理 / 模型名不在 /v1/models 列表里。"
+        "详情见 logs/bridge.log；在有浏览器的设备上重新授权并粘贴凭据后点「重试」即可，"
+        "已装好的组件不会重下。")
+
+
+def step_ai_router(ctx: Ctx) -> None:
+    """L3 智能额度路由：开关打开才起网关；关闭时把上次可能残留的网关停掉。
+
+    只在安装流水线 / 状态页「让她上线」里被调用，绝不写任何开机自启动。
+    """
+    st = ctx.state
+    cfg = ai_router.default_config()
+    cfg.update(st.data.get("smart_quota_router") or {})
+    cfg["port"] = ai_router.normalize_port(cfg.get("port"))
+    cfg["enable"] = bool(cfg.get("enable"))
+    ai_router.write_config(ctx.layout.root, cfg)
+    if not cfg["enable"]:
+        try:
+            services.stop(st, "router", layout=ctx.layout)
+        except (OSError, RuntimeError) as e:
+            ctx.log(f"L3 已关闭，停止旧网关时忽略：{type(e).__name__}: {e}")
+        st.data["router_status"] = {"enabled": False, "ok": False}
+        st.save()
+        return
+    # 端口 / 开关 / Key 可能刚在「改设置」里变过：先停旧进程，别让 _spawn
+    # 复用一个还揣着旧凭据、旧 port 的网关。stop 幂等，已停时不会报错。
+    try:
+        services.stop(st, "router", layout=ctx.layout)
+    except (OSError, RuntimeError):
+        pass
+    try:
+        pid = services.start_ai_router(ctx.layout, st)
+        ctx.log(f"L3 智能路由网关已启动：PID={pid}，端口 {cfg['port']}")
+    except (OSError, FileNotFoundError) as e:
+        raise InstallError(f"智能额度路由网关没能启动：{e}。详情见 logs/ai_router.log。")
+    import urllib.request
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({})).open  # 回环强制直连
+    url = f"http://127.0.0.1:{cfg['port']}/health"
+    alive = lambda: ctx.check_cancelled() or services.is_running(st.data.get("pids", {}).get("router"))
+    if not services.wait_http(url, 30, opener=direct, alive=alive):
+        raise InstallError("智能额度路由网关启动后没等到 /health。可关掉 L3 开关继续用 L1 回退，"
+                           "或看 logs/ai_router.log 排障。")
+    status = ai_router.router_status(cfg["port"], timeout=3)
+    st.data["router_status"] = {"enabled": True, "ok": bool(status.get("ok")),
+                                 "port": cfg["port"], "offline": bool(status.get("offline"))}
+    st.save()
+    if not status.get("ok"):
+        raise InstallError("智能额度路由网关的 /health 通了，但状态接口没就绪。"
+                           "可关掉 L3 开关继续用 L1 回退，详情见 logs/ai_router.log。")
 
 
 def step_local_model(ctx: Ctx) -> None:
@@ -380,7 +518,7 @@ def step_local_model(ctx: Ctx) -> None:
 
 
 def step_runtime_local_model(ctx: Ctx) -> None:
-    """开机后「让她上线」的第一步：把本地 Ollama 模型服务拉起来。
+    """用户点「让她上线」时的第一步：把本地 Ollama 模型服务拉起来（不做开机自启动）。
 
     和 step_local_model（安装期完整部署）分开：这一步只做幂等的
     「服务在不在 / 权重在不在 / 能不能应答」，不静默装 Ollama、
@@ -420,10 +558,16 @@ def step_llm_wire_check(ctx: Ctx) -> None:
     不装任何补丁插件，也不碰 Key、地址、模型和代理。
     """
     vision = bool(ctx.state.data.get("vision", False))
-    fixed, bad = configs.verify_wire_defaults(ctx.layout.astrbot_data, vision=vision)
+    routes = [r for r in (ctx.state.data.get("ai_routes") or []) if isinstance(r, dict)]
+    router_cfg = dict(ctx.state.data.get("smart_quota_router") or {})
+    router_mode = bool(router_cfg.get("enable"))
+    fixed, bad = configs.verify_wire_defaults(ctx.layout.astrbot_data, vision=vision,
+                                              ai_routes=routes, router_mode=router_mode)
     proxy = ctx.state.data.get("ai_proxy") or ""
     ctx.log("AI 链路自检：纯字符串 user / 无注入 / 分段关闭"
-            + (f"，运行时代理 {proxy}" if proxy else "，直连"))
+            + (f"，运行时代理 {proxy}" if proxy else "，直连")
+            + (f"，回退链 {len(routes)} 条" if routes else "")
+            + ("，L3 智能路由" if router_mode else ""))
     if fixed:
         ctx.log("已修回被覆盖的默认值：" + "、".join(fixed))
     if bad:
@@ -481,17 +625,19 @@ def step_import(ctx: Ctx, *, bind_only=False) -> None:
     # 状态页「改 AI 设置」也会重跑导入，所以每次都按当前开关重新写一遍（幂等）。
     # 本地模型要能发表情包/调用工具，靠的是模型自己支持 function calling，
     # 配置端只需把 meme_manager 的 LLM 表情包开关打开；modalities=[] 会完整保留 tools。
+    install_memes = bool(st.data.get("install_memes", personalize.DEFAULT_INSTALL_MEMES))
     try:
         changed = personalize.apply_local_features(
-            layout.pack, meme_llm=bool(st.data.get("meme_llm", False)))
+            layout.pack, meme_llm=bool(st.data.get("meme_llm", False)),
+            install_memes=install_memes)
         if changed:
             ctx.log("已按设置调整：" + "、".join(changed) +
-                    "（让模型自己决定发表情包，需要模型支持工具调用）")
+                    ("（表情包已开启按需安装）" if install_memes else "（表情包默认不安装，不下载图片）"))
     except (OSError, ValueError, KeyError) as e:
         ctx.log("本地功能开关没能写入配置包，跳过，不影响聊天：" + type(e).__name__)
     try:
         if not bind_only:
-            personalize.apply_profile(layout.pack, profile)
+            personalize.apply_profile(layout.pack, profile, install_memes=install_memes)
     except ValueError as e:
         raise InstallError(str(e))
     ensure_astrbot(ctx)
@@ -503,12 +649,13 @@ def step_import(ctx: Ctx, *, bind_only=False) -> None:
         memory = st.data.get("memory", "2" if st.data["secrets"].get("siliconflow") else "0")
         voice = st.data.get("voice", "3" if st.data["secrets"].get("doubao_token") else "0")
         personalize.write_answers(answers, base_url=_urls(st)["dashboard"], username=configs.DASHBOARD_USER,
-                                  password=st.get_secret("dashboard_password"), owner_qq=st.data.get("owner_qq") or "DAFEIYU_UNBOUND_OWNER",
+                                  password=st.get_secret("dashboard_password"), owner_qq=st.data.get("owner_qq") or configs.UNBOUND_OWNER,
                                   secrets_dir=secrets_dir, sf_key=st.get_secret("siliconflow") if memory != "0" else "",
                                   app_id=st.get_secret("doubao_app_id") if voice != "0" else "",
                                   token=st.get_secret("doubao_token") if voice != "0" else "",
                                   memory=memory, voice=voice,
-                                  platform=st.data.get("platform", "napcat"))
+                                  platform=st.data.get("platform", "napcat"),
+                                  install_memes=install_memes)
         result.unlink(missing_ok=True)
         script = layout.pack / "tools" / "import_dafeiyu.py"
         if bind_only:
@@ -561,7 +708,7 @@ def step_import(ctx: Ctx, *, bind_only=False) -> None:
                 "\n".join(optional_bad) + "\n", encoding="utf-8")
         except OSError:
             pass
-        ctx.log("网络恢复后可在后台「插件 → meme_manager」里补装，或重新运行导入工具。")
+        ctx.log("网络恢复后可在后台补装，或在向导「更多能力」里重新开启对应开关。")
     if bad:
         raise InstallError("这几项没装好：" + "、".join(bad) + "。多半是网络抖了一下，点重试（装好的会跳过）")
 
@@ -575,11 +722,11 @@ def step_shortcut(ctx: Ctx) -> None:
 def step_login(ctx: Ctx) -> None:
     st = ctx.state
     if st.data.get("platform") == "official":
-        if st.data.get("owner_qq") in (None, "", "DAFEIYU_UNBOUND_OWNER"):
+        if configs.is_unbound_owner(st.data.get("owner_qq")):
             ensure_astrbot(ctx)
             ctx.wait_for("official_bound")
         owner = st.data.get("owner_qq")
-        if not owner or owner == "DAFEIYU_UNBOUND_OWNER":
+        if configs.is_unbound_owner(owner):
             raise InstallError("主人绑定尚未完成，请重试。")
         ctx._inst._set("login", "doing", "正在记住主人，保留现有 QQ 连接…")
         step_import(ctx, bind_only=True)
@@ -601,11 +748,13 @@ def default_steps() -> list[Step]:
         Step("extract", "解压运行环境和程序", step_extract),
         Step("ports", "准备端口和密码", step_ports),
         Step("configs", "写入你的 key 和连接设置", step_configs),
+        Step("account_bridge", "准备账号登录桥接（选了才执行）", step_account_bridge),
         Step("local_model", "自动下载并部署本地模型", step_local_model),
+        Step("ai_router", "准备智能额度路由（开关打开才执行）", step_ai_router),
         Step("llm_wire", "确认 AI 能收到消息（不装补丁插件）", step_llm_wire_check),
         Step("astrbot", "启动 AstrBot（她的大脑）", ensure_astrbot),
         Step("napcat", "启动 NapCat（登 QQ 用）", ensure_napcat),
-        Step("import", "装上人设、插件、表情包、语音、记忆", step_import),
+        Step("import", "装上人设、插件、语音、记忆（表情包可选）", step_import),
         Step("shortcut", "在桌面放「启动 QQBotAI」", step_shortcut),
         Step("login", "连接 QQ 并确认主人", step_login),
     ]

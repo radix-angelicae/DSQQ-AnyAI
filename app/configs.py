@@ -15,6 +15,15 @@ from fileio import atomic_write_text
 
 DASHBOARD_USER = "dafeiyu"
 PLATFORM_ID = "dafeiyu"
+
+# 官方机器人还没绑定主人时写进白名单的占位值。旧版 state.json 里可能
+# 留着另一个前缀的同款哨兵，is_unbound_owner() 一并认，避免升级后误当成真人。
+UNBOUND_OWNER = "QQBOTAI_UNBOUND_OWNER"
+
+
+def is_unbound_owner(value) -> bool:
+    return not value or str(value).endswith("_UNBOUND_OWNER")
+
 # 这些是内部稳定 ID（沿用旧版值，保证老安装的 cmd_config.json 能被原地升级），
 # 不代表绑定的服务商；实际走哪家由 ai_* 参数决定。
 SOURCE_ID = "deepseek_source"
@@ -161,6 +170,14 @@ AI_PRESETS = [
      "pull": "ollama pull qwen3-vl:8b", "vram": "Q4_K_M 约 6.5GB，12GB 显存够用",
      "tools": True, "vision": True,
      "note": "Qwen3-VL-8B 原生支持 vision / tools / thinking，需要 Ollama ≥ 0.12.7。选中会自动勾「这个模型需要看图」，部署时用多模态数组验证；纯文本模型千万别勾。thinking 会先想几秒，本包已自动补 max_tokens=2048；服务上下文要 32K，否则会报 prompt 超长。"},
+    {"id": "local_qwen3_vl_8b_instruct", "label": "本地·Qwen3-VL-8B-Instruct（看图秒回）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "standard",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3-vl:8b-instruct",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen3-vl",
+     "pull": "ollama pull qwen3-vl:8b-instruct", "vram": "Q4_K_M 约 6.2GB，12GB 显存够用",
+     "tools": True, "vision": True,
+     "note": "和上面的 qwen3-vl:8b（Ollama 上等于 8b-thinking / latest）是两套不同权重，digest 不一样：Instruct 直接给答案、不写思维链，QQ 上秒回，也不会出现思考吃光预算后 content 为空。代价是复杂图表 / 数学推理弱 2~3 个点；对「看图聊天」这个用途更推荐这一档。同样需要 Ollama ≥ 0.12.7，选中会自动勾「需要看图」，部署时用多模态数组验证；纯文本模型千万别勾。"},
     {"id": "local_qwen25_7b", "label": "本地·Qwen2.5-7B（工具调用最稳）", "provider": "ollama",
      "type": "openai_chat_completion", "protocol": "openai", "region": "local",
      "group": "model", "free": "本机运行，完全免费",
@@ -189,13 +206,14 @@ AI_PRESETS = [
      "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/mistral",
      "pull": "ollama pull mistral:7b-instruct", "vram": "Q4 约 4.4GB",
      "tools": True, "note": "参数提取准、跑得快，但中文偏弱；tag 以 Ollama 库当前列表为准。"},
-    {"id": "local_gemma3_4b", "label": "本地·Gemma 3 4B（最省显存）", "provider": "ollama",
+    {"id": "local_gemma3_4b", "label": "本地·Gemma 3 4B（可看图 · 8G 显存）", "provider": "ollama",
      "type": "openai_chat_completion", "protocol": "openai", "region": "local",
-     "group": "model", "free": "本机运行，完全免费",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
      "base_url": "http://127.0.0.1:11434/v1", "model": "gemma3:4b",
      "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/gemma3",
-     "pull": "ollama pull gemma3:4b", "vram": "Q4 约 3GB",
-     "tools": False, "note": "最轻、最凉快，但中文一般、工具调用不稳；只当低负载备选。"},
+     "pull": "ollama pull gemma3:4b", "vram": "Q4 约 3.4GB（含视觉塔），8G 显存够用",
+     "tools": False, "vision": True,
+     "note": "Ollama 官方标注 Text + Image 输入、128K 上下文，是 8G 显存里最便宜的看图档。中文一般、工具调用不稳，所以不勾工具、只当低负载备选；看图会走多模态数组，若回「没说什么」先发纯文字确认格式是否被端点接受。"},
     {"id": "local_qwen25_coder7b", "label": "本地·Qwen2.5-Coder-7B（代码向，不推荐陪聊）", "provider": "ollama",
      "type": "openai_chat_completion", "protocol": "openai", "region": "local",
      "group": "model", "free": "本机运行，完全免费",
@@ -210,10 +228,145 @@ AI_PRESETS = [
      "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/deepseek-r1",
      "pull": "ollama pull deepseek-r1:7b", "vram": "Q4 约 4.7GB",
      "tools": False, "note": "推理型会先想一大段再答，QQ 上等半天，也不适合工具调用；列出来只是让你别踩坑。"},
+    # ---- 超小模型（size_class=small）：Q4 权重都 ≤ 3.4GB，8G 显存连 KV cache 一起也放得下 ----
+    # 全部是 ollama.com/library 上已存在的官方 tag，大小 / 上下文按 2026-11-30 tag 页核对。
+    # 一律不加 14B / 27B / 30B / 32B：Q4 权重就超过或逼近 12GB，违背「不超过 12G 显存」。
+    {"id": "local_qwen3_vl_4b_instruct", "label": "本地·Qwen3-VL-4B-Instruct（看图 · 8G 显存首选）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3-vl:4b-instruct",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen3-vl/tags",
+     "pull": "ollama pull qwen3-vl:4b-instruct", "vram": "Q4_K_M 约 3.3GB，8G 显存宽松",
+     "tools": True, "vision": True,
+     "note": "4B 的 Instruct 版，看图 + 工具 + 秒回，权重只有 8B 的一半，8G 显卡最舒服的视觉档。原生 256K 上下文，需 Ollama ≥ 0.12.7；选中自动勾「需要看图」。看图走多模态数组，若回「没说什么」先发纯文字确认格式。"},
+    {"id": "local_qwen3_vl_2b_instruct", "label": "本地·Qwen3-VL-2B-Instruct（最轻看图）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3-vl:2b-instruct",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen3-vl/tags",
+     "pull": "ollama pull qwen3-vl:2b-instruct", "vram": "Q4_K_M 约 1.9GB，核显都能跑",
+     "tools": False, "vision": True,
+     "note": "能看图的最小一档，1.9GB、256K 上下文，机器特别弱或只想测「发图链路通不通」时用。2B 工具调用容易漏参数，本包不勾工具；聊天质量明显低于 4B，别拿它当主力。需 Ollama ≥ 0.12.7。"},
+    {"id": "local_qwen25vl_3b", "label": "本地·Qwen2.5-VL-3B（看图老款）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5vl:3b",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen2.5vl/tags",
+     "pull": "ollama pull qwen2.5vl:3b", "vram": "Q4_K_M 约 3.2GB，125K 上下文",
+     "tools": False, "vision": True,
+     "note": "上一代视觉模型，不需要 Ollama 0.12.7 那么新，老版本 Ollama 也能用；中文 OCR / 截图描述够用。工具调用未标注支持，本包不勾；想用新一代看图优先 Qwen3-VL-4B-Instruct。"},
+    {"id": "local_qwen3_4b_instruct", "label": "本地·Qwen3-4B-Instruct（中文秒回 · 推荐）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3:4b-instruct",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen3/tags",
+     "pull": "ollama pull qwen3:4b-instruct", "vram": "Q4_K_M 约 2.5GB，256K 上下文",
+     "tools": True,
+     "note": "8G 显存里最推荐的纯文本陪聊档：Instruct 版不写思维链，秒回、不会空回复，中文和工具调用都够用，权重只有 8B 的一半。注意别勾「需要看图」，它不是视觉模型。"},
+    {"id": "local_qwen3_4b", "label": "本地·Qwen3-4B（思考版 · 慎选）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3:4b",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen3/tags",
+     "pull": "ollama pull qwen3:4b", "vram": "Q4_K_M 约 2.5GB，256K 上下文",
+     "tools": True,
+     "note": "和上面是同尺寸的两套权重：这个是 thinking 版，会先想几秒再答，复杂题略强但 QQ 上要等。本包按 qwen3 家族自动补 max_tokens=2048 防止思考吃光预算后 content 为空。想秒回就选 -Instruct 那档。"},
+    {"id": "local_qwen25_3b", "label": "本地·Qwen2.5-3B（中文小钢炮）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:3b",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen2.5/tags",
+     "pull": "ollama pull qwen2.5:3b", "vram": "Q4 约 1.9GB，32K 上下文",
+     "tools": True,
+     "note": "1.9GB 的中文通用档，工具调用格式稳、无 thinking 延迟，比 7B 省一半显存。3B 的知识面和长文理解有限，聊深了会露怯，适合轻量陪聊 / 低负载常驻。"},
+    {"id": "local_qwen25_1_5b", "label": "本地·Qwen2.5-1.5B（不到 1GB）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:1.5b",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen2.5/tags",
+     "pull": "ollama pull qwen2.5:1.5b", "vram": "Q4 约 986MB，32K 上下文",
+     "tools": True,
+     "note": "不到 1GB，几乎不占显存，适合只想让机器人「能回话」、或者边打游戏边挂着。1.5B 的中文和常识都比较弱，工具调用偶尔漏参数，别指望它跑复杂多步任务。"},
+    {"id": "local_llama32_3b", "label": "本地·Llama-3.2-3B（英文向）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "llama3.2:3b",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/llama3.2/tags",
+     "pull": "ollama pull llama3.2:3b", "vram": "Q4 约 2.0GB，128K 上下文",
+     "tools": True,
+     "note": "Meta 官方小模型，英文语感好、128K 上下文，中文明显不如 Qwen 系。tag 页没直接标 tools，本包按官方能力勾上但格式偶发不稳；中文陪聊请优先 Qwen3-4B-Instruct / Qwen2.5-3B。"},
+    {"id": "local_phi4mini", "label": "本地·Phi-4-mini 3.8B（推理向）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "phi4-mini:3.8b",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/phi4-mini/tags",
+     "pull": "ollama pull phi4-mini:3.8b", "vram": "Q4_K_M 约 2.5GB，128K 上下文",
+     "tools": False,
+     "note": "微软的小尺寸推理模型，数学 / 逻辑题比同体积中文模型强，128K 上下文；但中文闲聊生硬、tag 页未标工具能力，本包不勾工具。当个「便宜的脑力备选」可以，别当陪聊主力。"},
+    {"id": "local_qwen3_1_7b", "label": "本地·Qwen3-1.7B（思考版 · 玩具档）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3:1.7b",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen3/tags",
+     "pull": "ollama pull qwen3:1.7b", "vram": "Q4_K_M 约 1.4GB，40K 上下文",
+     "tools": True,
+     "note": "1.4GB 的 thinking 模型，列出来主要是给低显存机器一个「会想一下」的玩法。QQ 上要先等几秒思考、质量也有限；本包自动补 max_tokens=2048。想轻量又秒回请选 Qwen2.5-1.5B 或 Qwen3-4B-Instruct。"},
+    {"id": "local_qwen3_0_6b", "label": "本地·Qwen3-0.6B（仅测链路）", "provider": "ollama",
+     "type": "openai_chat_completion", "protocol": "openai", "region": "local",
+     "group": "model", "free": "本机运行，完全免费", "size_class": "small",
+     "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3:0.6b",
+     "need_key": False, "key_hint": "留空即可", "help": "https://ollama.com/library/qwen3/tags",
+     "pull": "ollama pull qwen3:0.6b", "vram": "Q4_K_M 约 523MB，40K 上下文",
+     "tools": False,
+     "note": "523MB，下载几秒就好，专门用来验证「Ollama 装没装好、链路通不通」。聊天质量很低、不勾工具，别拿它当正式机器人。通了就换 Qwen3-4B-Instruct。"},
+    # ---- 账号登录（订阅 OAuth，无需 API Key）----
+    # 这几家没有公开的 OpenAI 兼容端点，靠安装包内的本机桥接把订阅账号转成
+    # 127.0.0.1:8317/v1。base_url 只是向导里的默认值，实际端口由用户填、
+    # 由 server.py::handle_keys 覆写，AstrBot 永远指向本机回环。
+    # group=account 让前端单独分组；auth_mode=account 触发「账号登录」填写框。
+    {"id": "account_gemini", "label": "🔑 Google 账号登录 · Gemini（不用 API Key）",
+     "provider": "openai", "type": "openai_chat_completion", "protocol": "openai",
+     "region": "overseas", "group": "account", "tier": "paid",
+     "auth_mode": "account", "bridge_provider": "gemini", "bridge_port": 8317,
+     "base_url": "http://127.0.0.1:8317/v1", "model": "gemini-2.5-flash",
+     "need_key": False, "key_hint": "无需 API Key",
+     "help": "https://github.com/router-for-me/CLIProxyAPI",
+     "free": "", "context": "随账号 / 订阅额度", "tools": True, "vision": False,
+     "caveat": "需个人 Google 账号授权，国内网络要代理；第三方桥接可能违反服务条款且凭据可能被吊销",
+     "note": "选中后向导会出现「账号登录」框：在有浏览器的设备上完成授权，把桥接生成的凭据 JSON 全文粘进来。安装时自动拉起本机桥接并验证模型能应答。"},
+    {"id": "account_claude", "label": "🔑 Claude Pro / Max 账号登录（不用 API Key）",
+     "provider": "openai", "type": "openai_chat_completion", "protocol": "openai",
+     "region": "overseas", "group": "account", "tier": "paid",
+     "auth_mode": "account", "bridge_provider": "claude", "bridge_port": 8317,
+     "base_url": "http://127.0.0.1:8317/v1", "model": "claude-sonnet-4-6",
+     "need_key": False, "key_hint": "无需 API Key",
+     "help": "https://github.com/router-for-me/CLIProxyAPI",
+     "free": "", "context": "随订阅额度", "tools": True, "vision": False,
+     "caveat": "需有效 Claude 付费订阅，token 有效期短需周期性重新授权；2026-11 起 Anthropic 使用条款明确限制代理路由个人订阅，风险自负",
+     "note": "选中后向导会出现「账号登录」框。订阅 token 过期后重新登录、重新粘贴凭据即可。"},
+    {"id": "account_codex", "label": "🔑 ChatGPT Plus / Pro 账号登录（不用 API Key）",
+     "provider": "openai", "type": "openai_chat_completion", "protocol": "openai",
+     "region": "overseas", "group": "account", "tier": "paid",
+     "auth_mode": "account", "bridge_provider": "codex", "bridge_port": 8317,
+     "base_url": "http://127.0.0.1:8317/v1", "model": "gpt-5",
+     "need_key": False, "key_hint": "无需 API Key",
+     "help": "https://github.com/router-for-me/CLIProxyAPI",
+     "free": "", "context": "随订阅额度", "tools": True, "vision": False,
+     "caveat": "需有效 ChatGPT 付费订阅，国内网络要代理；不要粘 Codex CLI 原生的 ~/.codex/auth.json（嵌套结构桥接读不了）",
+     "note": "选中后向导会出现「账号登录」框。回调端口 1455 被占用时登录命令会自动换端口，按桥接输出为准。"},
     {"id": "custom", "label": "自定义 / 其他 OpenAI 兼容服务", "provider": "openai",
      "type": "openai_chat_completion", "protocol": "openai", "region": "cn", "free": "",
      "base_url": "", "model": "", "need_key": True, "key_hint": "sk-...", "help": ""},
 ]
+
+# 按《国内外免费AI_API完整清单》2026-11-30 版叠加选型元数据：
+# tier / 额度 / 上下文 / 识图 / 工具 / 风险 / 已失效替代项，并追加新入口。
+# 基础表只管地址和凭证，选型判断全部集中在 ai_catalog.py，方便按官方页面更新。
+from ai_catalog import apply as _apply_ai_catalog  # noqa: E402
+from ai_catalog import AVOID_LIST, GRANT_LIST, SCOPE_LABEL as _SCOPE_LABEL, \
+    VERIFIED as AI_CATALOG_VERIFIED  # noqa: E402
+
+_apply_ai_catalog(AI_PRESETS)
 
 _TYPES = {"openai_chat_completion", "anthropic_chat_completion", "openai_responses",
           "googlegenai_chat_completion", "zhipu_chat_completion"}
@@ -226,19 +379,23 @@ _PROTOCOLS = {"openai", "anthropic"}
 # 就 finish_reason='length' + content='' -> EmptyModelOutputError（HTTP 却是 200）。
 # 给本机 thinking 模型一个足够「思考 + 正文」的 max_tokens，是最省事的兜底。
 THINKING_MODEL_MARKERS = ("qwen3", "deepseek-r1", "r1-distill")
+# Qwen3 / Qwen3-VL 的 -instruct tag 是独立权重，直接给答案、不写思维链。
+# 它们名字里也带 qwen3，必须显式排除，否则会被误判成 thinking 白加预算。
+NON_THINKING_MARKERS = ("-instruct",)
 LOCAL_THINKING_MAX_TOKENS = 2048
 
 
 def custom_extra_body_for(model: str, base_url: str = "") -> dict:
     """只给本机 thinking 模型加 max_tokens；其余保持空。
 
-    云端 / DeepSeek / 不带思考的模型一律不动，避免塞入不支持的字段；
-    用户在后台自己调过的 max_tokens 会被 verify_wire_defaults 尊重。
+    云端 / DeepSeek / 不带思考的模型 / -instruct 版一律不动，避免塞入不支持
+    的字段；用户在后台自己调过的 max_tokens 会被 verify_wire_defaults 尊重。
     """
     m = str(model or "").lower()
     local = str(base_url or "").lower().startswith(
         ("http://127.0.0.1", "http://localhost", "http://[::1]"))
-    if local and any(k in m for k in THINKING_MODEL_MARKERS):
+    if (local and any(k in m for k in THINKING_MODEL_MARKERS)
+            and not any(k in m for k in NON_THINKING_MARKERS)):
         return {"max_tokens": LOCAL_THINKING_MAX_TOKENS}
     return {}
 
@@ -299,14 +456,36 @@ def preset(pid: str) -> dict:
 
 
 def ai_public() -> list[dict]:
-    """给前端 /api/info 用的精简预设表（不含任何密钥）。"""
+    """给前端 /api/info 用的精简预设表（不含任何密钥、不含凭据内容）。"""
+    import account_bridge as bridge
     return [{"id": p["id"], "label": p["label"], "base_url": p["base_url"], "model": p["model"],
              "need_key": p["need_key"], "key_hint": p["key_hint"], "help": p["help"],
              "protocol": p["protocol"], "region": p.get("region", "cn"),
              "free": p.get("free", ""), "group": p.get("group", "service"),
              "pull": p.get("pull", ""), "vram": p.get("vram", ""),
+             # standard = 7–9B（12GB 显存档）；small = ≤4B（8GB 显存也能跑）
+             "size_class": p.get("size_class", "standard"),
              "tools": bool(p.get("tools", False)), "vision": bool(p.get("vision", False)),
-             "note": p.get("note", "")}
+             "note": p.get("note", ""),
+             # ---- 账号登录（订阅 OAuth）：选中后前端切换成「账号登录」填写框 ----
+             "auth_mode": p.get("auth_mode", ""),
+             "bridge_provider": p.get("bridge_provider", ""),
+             "bridge_port": int(p.get("bridge_port") or bridge.DEFAULT_PORT),
+             "account_label": bridge.provider_info(p).get("label", ""),
+             "account_steps": bridge.login_steps(p) if p.get("auth_mode") == "account" else "",
+             "account_caveat": bridge.provider_info(p).get("caveat", ""),
+             "account_disclaimer": bridge.DISCLAIMER if p.get("auth_mode") == "account" else "",
+             # ---- 2026-11-30 核实清单的选型字段 ----
+             # quota_scope / reset_rule 给「多模型自动切换」显示额度口径（L1 只展示，L3 用来共享计数）
+             "quota_scope": p.get("quota_scope", "per_account"),
+             "quota_scope_label": _SCOPE_LABEL.get(p.get("quota_scope", "per_account"), ""),
+             "reset_rule": p.get("reset_rule", ""),
+             "tier": p.get("tier", "paid"), "context": p.get("context", ""),
+             "structured": bool(p.get("structured", False)),
+             "caveat": p.get("caveat", ""), "alt": p.get("alt", ""),
+             "disabled": bool(p.get("disabled", False)),
+             "endpoint_unverified": bool(p.get("endpoint_unverified", False)),
+             "verified": p.get("verified", AI_CATALOG_VERIFIED)}
             for p in AI_PRESETS]
 
 
@@ -376,6 +555,109 @@ def _upsert(items: list, item: dict) -> list:
     return items + [item]
 
 
+# ---- 多模型回退链：ID 与合并规则（ai_routes.py / installer.py 都复用这里） ----
+ROUTE_SOURCE_PREFIX = "route_src_"
+ROUTE_PROVIDER_PREFIX = "route/"
+DEFAULT_ROUTER_PORT = 8318
+ROUTER_SOURCE_ID = "route_src_ai_router"
+ROUTER_PROVIDER_ID = "router/main"
+
+
+def route_source_id(route_id: str) -> str:
+    return f"{ROUTE_SOURCE_PREFIX}{route_id}"
+
+
+def route_provider_id(route_id: str, model: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", str(model or "model"))[:60].strip("-") or "model"
+    return f"{ROUTE_PROVIDER_PREFIX}{route_id}/{safe}"
+
+
+def is_managed_provider_id(pid: str) -> bool:
+    """本包生成的 provider（主模型 + 备用 + L3 网关）；AstrBot 自己建的不碰。"""
+    return (pid == CHAT_PROVIDER_ID or pid == ROUTER_PROVIDER_ID
+            or str(pid).startswith(ROUTE_PROVIDER_PREFIX))
+
+
+def _route_signature(c: dict) -> tuple:
+    """地址 / provider / type / Key / 代理 完全一致才能共用一个 provider_sources。"""
+    return (str(c.get("base_url", "")).rstrip("/"), c.get("provider", ""),
+            c.get("type", ""), str(c.get("key", "")), str(c.get("proxy", "")))
+
+
+def _make_source(c: dict, sid: str) -> dict:
+    key = str(c.get("key") or "")
+    src = {"id": sid, "provider": c["provider"], "type": c["type"],
+           "provider_type": "chat_completion", "enable": True,
+           # 本机 Ollama / LM Studio 通常不需要真 key，但 AstrBot 要求 key 列表非空
+           "key": [key] if key else ["ollama"],
+           "api_base": c["base_url"], "timeout": 120,
+           "proxy": c.get("proxy", "") or "", "custom_headers": {}}
+    if c["type"] == "anthropic_chat_completion":
+        src["anth_thinking_config"] = {"type": "", "budget": 0, "effort": ""}
+    return src
+
+
+def _make_provider(c: dict, sid: str, pid: str) -> dict:
+    # 纯文本模型 modalities 必须为空；写 ["text"] 反而触发 runner 把 user 包成数组。
+    # 每条路由各算各的，不能把主模型的「看图 / thinking 补 max_tokens」复制过去。
+    return {"id": pid, "provider_source_id": sid, "model": c["model"],
+            "modalities": _modalities_for(c["model"], vision=bool(c.get("vision", False))),
+            "custom_extra_body": custom_extra_body_for(c["model"], c["base_url"]),
+            "enable": True}
+
+
+def _build_ai_chain(primary: dict, routes: list[dict], *,
+                    router_mode: bool = False,
+                    router_port: int = DEFAULT_ROUTER_PORT) -> tuple[list[dict], list[dict], list[str]]:
+    """展开成 (provider_sources, provider, 有序 fallback_provider_ids)。
+
+    L1（默认）：主模型恒为第 1 个候选，备用按顺序进 fallback_provider_ids。
+    L3：主 provider 指向本机网关；仍保留 L1 的真实上游 provider 作为 fallback，
+        网关自己挂了 AstrBot 会按原顺序直接试真实上游（fail-open）。
+    """
+    candidates = [primary] + list(routes or [])
+    sig_to_sid: dict[tuple, str] = {}
+    upstream_sources: list[dict] = []
+    for i, c in enumerate(candidates):
+        sig = _route_signature(c)
+        if sig in sig_to_sid:
+            continue
+        sid = SOURCE_ID if i == 0 else route_source_id(str(c.get("id") or f"r{i + 1}"))
+        sig_to_sid[sig] = sid
+        upstream_sources.append(_make_source(c, sid))
+    upstream_providers: list[dict] = []
+    upstream_fallback: list[str] = []
+    for i, c in enumerate(candidates):
+        sid = sig_to_sid[_route_signature(c)]
+        pid = CHAT_PROVIDER_ID if i == 0 else route_provider_id(
+            str(c.get("id") or f"r{i + 1}"), c["model"])
+        upstream_providers.append(_make_provider(c, sid, pid))
+        if i > 0:
+            upstream_fallback.append(pid)
+    if not router_mode:
+        return upstream_sources, upstream_providers, upstream_fallback
+
+    try:
+        port = int(router_port)
+    except (TypeError, ValueError):
+        port = DEFAULT_ROUTER_PORT
+    if not 1024 <= port <= 65535:
+        port = DEFAULT_ROUTER_PORT
+    router_src = {"id": ROUTER_SOURCE_ID, "provider": "openai", "type": "openai_chat_completion",
+                  "provider_type": "chat_completion", "enable": True,
+                  "key": ["router"], "api_base": f"http://127.0.0.1:{port}/v1",
+                  "timeout": 120, "proxy": "", "custom_headers": {}}
+    any_vision = bool(primary.get("vision")) or any(bool(r.get("vision")) for r in routes)
+    # 有任一视觉候选就声明 image；纯文字 content 数组会由网关还原成字符串再转纯文本上游。
+    router_prov = {"id": ROUTER_PROVIDER_ID, "provider_source_id": ROUTER_SOURCE_ID,
+                   "model": "ai-router", "modalities":
+                   ["text", "image", "tool_use"] if any_vision else [],
+                   "custom_extra_body": {}, "enable": True}
+    return (upstream_sources + [router_src],
+            [router_prov] + upstream_providers,
+            [CHAT_PROVIDER_ID] + upstream_fallback)
+
+
 def write_astrbot_config(data_dir: Path, *, ports: dict, secrets: dict,
                          ai_key: str = "", ai_base_url: str | None = None, ai_model: str | None = None,
                          ai_provider: str | None = None, ai_type: str | None = None,
@@ -383,7 +665,9 @@ def write_astrbot_config(data_dir: Path, *, ports: dict, secrets: dict,
                          ai_proxy: str | None = None, vision: bool = False,
                          deepseek_key: str | None = None,
                          platform: str = "napcat", official_appid: str = "", official_secret: str = "",
-                         owner_openid: str = "") -> None:
+                         owner_openid: str = "", ai_routes: list[dict] | None = None,
+                         router_mode: bool = False,
+                         router_port: int = DEFAULT_ROUTER_PORT) -> None:
     """写 AstrBot 配置。deepseek_key 是旧版调用签名，保留兼容（等价于 ai_key + DeepSeek 预设）。
 
     【默认解决「模型收不到 user 信息」】不装任何补丁插件，全部在配置源头写死：
@@ -424,14 +708,14 @@ def write_astrbot_config(data_dir: Path, *, ports: dict, secrets: dict,
     if platform == "official":
         adapter = {"id": PLATFORM_ID, "type": "qq_official", "enable": True, "appid": official_appid,
                    "secret": official_secret, "enable_group_c2c": True, "enable_guild_direct_message": False}
-        owner_openid = owner_openid or "DAFEIYU_UNBOUND_OWNER"
+        owner_openid = owner_openid or UNBOUND_OWNER
         ps["enable_id_white_list"] = True
         whitelist = ps.setdefault("id_whitelist", [])
         owner_session = f"{PLATFORM_ID}:FriendMessage:{owner_openid}"
         if owner_session not in whitelist:
             whitelist.append(owner_session)
         admins = conf.setdefault("admins_id", [])
-        if owner_openid != "DAFEIYU_UNBOUND_OWNER" and owner_openid not in admins:
+        if not is_unbound_owner(owner_openid) and owner_openid not in admins:
             admins.append(owner_openid)
     elif platform == "napcat":
         adapter = {"id": PLATFORM_ID, "type": "aiocqhttp", "enable": True, "ws_reverse_host": "127.0.0.1",
@@ -439,27 +723,63 @@ def write_astrbot_config(data_dir: Path, *, ports: dict, secrets: dict,
     else:
         raise ValueError("不支持的 QQ 接入方式")
     conf["platform"] = _upsert(conf.get("platform", []), adapter)
-    source = {
-        "id": SOURCE_ID, "provider": ai["provider"], "type": ai["type"],
-        "provider_type": "chat_completion", "enable": True,
-        # 本机 Ollama / LM Studio 通常不需要真 key，但 AstrBot 要求 key 列表非空
-        "key": [ai_key] if ai_key else ["ollama"],
-        "api_base": ai["base_url"], "timeout": 120, "proxy": proxy, "custom_headers": {},
-    }
-    if ai["type"] == "anthropic_chat_completion":
-        source["anth_thinking_config"] = {"type": "", "budget": 0, "effort": ""}
-    conf["provider_sources"] = _upsert(conf.get("provider_sources", []), source)
-    # 纯文本模型 modalities 必须为空；写 ["text"] 反而触发 runner 把 user 包成数组。
-    # 只有用户显式勾了「要看图」才声明 image。
-    modalities = _modalities_for(ai["model"], vision=vision)
-    conf["provider"] = _upsert(conf.get("provider", []), {
-        "id": CHAT_PROVIDER_ID, "provider_source_id": SOURCE_ID, "model": ai["model"],
-        "modalities": modalities,
-        "custom_extra_body": custom_extra_body_for(ai["model"], ai["base_url"]),
-        "enable": True,
-    })
+    # ---- 多模型回退链（L1）-------------------------------------------------
+    # AstrBot 4.29.3 原生支持 agent_runner.config.model.fallback_provider_ids：
+    # 主 provider 请求失败时按顺序试后面的。这里把「主模型 + N 条备用」展开成
+    # 多个 provider；地址/Key/代理完全相同的一组合并成 1 个 provider_sources，
+    # 于是「一个 Gemini Key 跑多个模型、每个模型单独计额度」天然成立。
+    # ai_routes 缺省时下面这段与旧版逐字节等价（1 source + 1 provider + 无 fallback）。
+    primary = {"base_url": ai["base_url"], "model": ai["model"],
+               "provider": ai["provider"], "type": ai["type"], "protocol": ai["protocol"],
+               "proxy": proxy, "vision": vision, "key": ai_key, "id": ""}
+    routes = []
+    for raw in (ai_routes or []):
+        r = dict(raw)
+        # 调用方（installer）传的是已规范化的数据；这里再兜一层，兼容旧版本
+        # state.json 或手工改过的配置里缺字段的情况，避免 KeyError 写坏配置。
+        p = preset(str(r.get("preset") or "deepseek"))
+        r["preset"] = str(r.get("preset") or "deepseek")
+        r["base_url"] = r.get("base_url") or p["base_url"]
+        r["model"] = r.get("model") or p["model"]
+        r["provider"] = r.get("provider") or p["provider"]
+        r["type"] = r.get("type") or p["type"]
+        r["protocol"] = r.get("protocol") or p["protocol"]
+        try:
+            r["proxy"] = normalize_proxy(r.get("proxy"))
+        except ValueError:
+            r["proxy"] = ""
+        r["vision"] = bool(r.get("vision") or p.get("vision"))
+        r["key"] = r.get("key") or ai_key
+        # 本机服务一律直连；调用方已经规范化过，这里再兜一层防止旧数据混进来
+        if str(r["base_url"]).lower().startswith(
+                ("http://127.0.0.1", "http://localhost", "http://[::1]")):
+            r["proxy"] = ""
+        routes.append(r)
+    sources, providers, fallback_ids = _build_ai_chain(
+        primary, routes, router_mode=router_mode, router_port=router_port)
+    items = list(conf.get("provider_sources", []) or [])
+    # 先清掉上一次生成、这次已删除的备用 / 网关条目，避免残留 source/provider 污染能力过滤
+    keep_src = {s["id"] for s in sources}
+    items = [s for s in items
+             if not (isinstance(s, dict) and str(s.get("id", "")).startswith("route_src_")
+                     and s.get("id") not in keep_src)]
+    for s in sources:
+        items = _upsert(items, s)
+    conf["provider_sources"] = items
+    plist = list(conf.get("provider", []) or [])
+    keep_pid = {p["id"] for p in providers}
+    plist = [p for p in plist
+             if not (isinstance(p, dict)
+                     and (str(p.get("id", "")).startswith("route/") or p.get("id") == ROUTER_PROVIDER_ID)
+                     and p.get("id") not in keep_pid)]
+    for p in providers:
+        plist = _upsert(plist, p)
+    conf["provider"] = plist
     runner = conf.setdefault("agent_runner", {"runner_type": "local", "config": {}})
-    runner.setdefault("config", {}).setdefault("model", {})["provider_id"] = CHAT_PROVIDER_ID
+    model_cfg = runner.setdefault("config", {}).setdefault("model", {})
+    model_cfg["provider_id"] = ROUTER_PROVIDER_ID if router_mode else CHAT_PROVIDER_ID
+    # L3 下 fallback 是「真实上游」；网关挂了 AstrBot 仍能按 L1 顺序接着用（fail-open）。
+    model_cfg["fallback_provider_ids"] = fallback_ids
     # 按模型能力清理历史里不支持的图片/工具结构，避免旧格式继续混进请求
     runner.setdefault("config", {}).setdefault("misc", {})["sanitize_context_by_modalities"] = True
     pset = conf.setdefault("provider_settings", {})
@@ -506,25 +826,60 @@ def _set_path(cfg: dict, dotted: str, value) -> None:
     cur[parts[-1]] = value
 
 
-def verify_wire_defaults(data_dir: Path, *, vision: bool = False) -> tuple[list[str], list[str]]:
+def _expected_route_modalities(vision: bool, routes: list[dict],
+                               router_mode: bool = False) -> dict[str, list[str]]:
+    """主模型 + 每条备用各自的 modalities 期望值（不能共用同一个开关）。"""
+    want = {CHAT_PROVIDER_ID: ["text", "image", "tool_use"] if vision else []}
+    for r in routes:
+        pid = route_provider_id(str(r.get("id") or ""), str(r.get("model") or ""))
+        want[pid] = ["text", "image", "tool_use"] if r.get("vision") else []
+    if router_mode:
+        any_vision = vision or any(bool(r.get("vision")) for r in routes)
+        want[ROUTER_PROVIDER_ID] = ["text", "image", "tool_use"] if any_vision else []
+    return want
+
+
+def _expected_fallback_ids(routes: list[dict], router_mode: bool = False) -> list[str]:
+    ids = [route_provider_id(str(r.get("id") or ""), str(r.get("model") or ""))
+           for r in routes]
+    return [CHAT_PROVIDER_ID] + ids if router_mode else ids
+
+
+def verify_wire_defaults(data_dir: Path, *, vision: bool = False,
+                         ai_routes: list[dict] | None = None,
+                         router_mode: bool = False) -> tuple[list[str], list[str]]:
     """读回配置，把「模型收不到 user 信息」相关的默认值修回去。
 
     返回 (修正过的字段列表, 仍不一致的字段列表)。不改 model / api_base / key / proxy。
     AstrBot 启动时会用内存里的默认配置合并文件，向导重跑 step_configs 也可能覆盖，
     所以在启动前再校验一次，比事后装插件靠谱。
+
+    ai_routes 显式传入时（含空列表）额外校验回退链本身：AstrBot 的迁移助手会
+    过滤掉不存在的 provider_id，版本升级也可能把 fallback_provider_ids 清掉，
+    那样多模型就悄悄退化成单模型了。
     """
     path = Path(data_dir) / "cmd_config.json"
     conf = _read(path)
+    routes = list(ai_routes or [])
+    want_modal = _expected_route_modalities(vision, routes, router_mode)
     fixed, bad = [], []
     wanted = dict(WIRE_DEFAULTS)
+    wanted["agent_runner.config.model.provider_id"] = ROUTER_PROVIDER_ID if router_mode else CHAT_PROVIDER_ID
     for dotted, val in wanted.items():
         if _get_path(conf, dotted) != val:
             _set_path(conf, dotted, val)
             fixed.append(dotted)
+    if ai_routes is not None:
+        expect = _expected_fallback_ids(routes, router_mode)
+        if _get_path(conf, "agent_runner.config.model.fallback_provider_ids") != expect:
+            _set_path(conf, "agent_runner.config.model.fallback_provider_ids", expect)
+            fixed.append("agent_runner.config.model.fallback_provider_ids")
     for p in conf.get("provider", []) or []:
-        if not isinstance(p, dict) or p.get("id") != CHAT_PROVIDER_ID:
+        if not isinstance(p, dict) or not is_managed_provider_id(p.get("id", "")):
             continue
-        want_modalities = ["text", "image", "tool_use"] if vision else []
+        want_modalities = want_modal.get(p.get("id"))
+        if want_modalities is None:
+            continue  # 残留的旧备用 provider，由 write_astrbot_config 负责清理
         if p.get("modalities") != want_modalities:
             p["modalities"] = want_modalities
             fixed.append("provider.modalities")
@@ -553,9 +908,15 @@ def verify_wire_defaults(data_dir: Path, *, vision: bool = False) -> tuple[list[
     for dotted, val in wanted.items():
         if _get_path(conf2, dotted) != val:
             bad.append(dotted)
+    if ai_routes is not None and \
+            _get_path(conf2, "agent_runner.config.model.fallback_provider_ids") != _expected_fallback_ids(routes, router_mode):
+        bad.append("agent_runner.config.model.fallback_provider_ids")
     for p in conf2.get("provider", []) or []:
-        if isinstance(p, dict) and p.get("id") == CHAT_PROVIDER_ID:
-            if p.get("modalities") != (["text", "image", "tool_use"] if vision else []):
+        if isinstance(p, dict) and is_managed_provider_id(p.get("id", "")):
+            want_modalities = want_modal.get(p.get("id"))
+            if want_modalities is None:
+                continue
+            if p.get("modalities") != want_modalities:
                 bad.append("provider.modalities")
             src2 = next((s for s in conf2.get("provider_sources", []) or []
                          if isinstance(s, dict) and s.get("id") == p.get("provider_source_id")), {})

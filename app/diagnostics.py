@@ -15,6 +15,17 @@ def _pth(root: Path) -> Path:
     return root / "runtime" / "python" / "python312._pth"
 
 
+# 日志按「最后一次进程启动」截断。用宽松正则同时认新旧两种标记，
+# 既不用把旧品牌名写死在程序里，又能正确解析升级前遗留下来的旧日志。
+_START_RE = re.compile(r"=== [A-Z][A-Z ]*PROCESS START")
+_READY_RE = re.compile(r"\[[A-Za-z]+ connection\] status=ready")
+
+
+def _after_last_match(text: str, pattern) -> str:
+    hits = list(pattern.finditer(text))
+    return text[hits[-1].end():] if hits else text
+
+
 def _has_astrbot_path(path: Path) -> bool:
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
@@ -32,8 +43,9 @@ def official_error(root: Path) -> dict | None:
             tail = stream.read().decode("utf8", "replace")
     except OSError:
         return None
-    tail = tail.rsplit("=== DA FEI YU PROCESS START", 1)[-1]
-    tail = tail.rsplit("[DaFeiYu connection] status=ready", 1)[-1]
+    # 新旧标记都切一遍：升级后日志写 QQBOTAI，旧实例留下的日志仍要能正确截断。
+    tail = _after_last_match(tail, _START_RE)
+    tail = _after_last_match(tail, _READY_RE)
     if "invalid appid or secret" in tail or re.search(r"[\"']?code[\"']?\s*:\s*100016\b", tail):
         return {"code": "qq_credentials_invalid", "message": "QQ 平台拒绝了凭证。请修改机器人凭证：重新填写同一个机器人的 AppID 和最新 AppSecret，再保存重启。重装不能解决此问题。"}
     if "获取token失败" in tail:
@@ -77,7 +89,7 @@ def inspect(root: Path) -> dict:
         with log.open("rb") as stream:
             stream.seek(max(0, log.stat().st_size - 65536))
             tail = stream.read().decode("utf-8", "replace")
-        tail = tail.rsplit("=== DA FEI YU PROCESS START ", 1)[-1]
+        tail = _after_last_match(tail, _START_RE)
         missing = re.findall(r"ModuleNotFoundError: No module named ['\"]([A-Za-z_][A-Za-z0-9_.]{0,127})['\"]", tail)
         if missing:
             module = missing[-1]

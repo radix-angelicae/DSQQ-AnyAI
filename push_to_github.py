@@ -106,7 +106,7 @@ GitHub 的 fork 关系由平台侧仓库 ID 维护，不会因为 force push 而
 - AstrBot — AGPL-3.0，版权归 AstrBot Team
 - NapCat — 版权归 NapCat 项目作者
 - Python — PSF License
-- dafeiyu-config-pack（大肥鱼配置包）— MIT，上游提交 `8c01b03`
+- dafeiyu-config-pack（上游配置包）— MIT，上游提交 `8c01b03`
 - 人设文字、立绘、表情包素材 — 仅供个人学习和自用，请勿商业使用、二次售卖或再分发
 
 完整许可证见安装目录 `pack\\LICENSE` 与 `astrbot\\LICENSE`。

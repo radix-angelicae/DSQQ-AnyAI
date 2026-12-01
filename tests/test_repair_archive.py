@@ -8,7 +8,7 @@ from pathlib import Path
 import diagnostics
 
 
-@unittest.skipUnless(os.environ.get("DAFEIYU_7ZR_TEST"), "set DAFEIYU_7ZR_TEST to a local 7zr.exe")
+@unittest.skipUnless(os.environ.get("QQBOTAI_7ZR_TEST"), "set QQBOTAI_7ZR_TEST to a local 7zr.exe")
 class RepairArchiveTest(unittest.TestCase):
     def test_actual_7z_archive_restores_only_missing_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -28,7 +28,7 @@ class RepairArchiveTest(unittest.TestCase):
             (target / "astrbot" / "data" / "history.db").write_text("keep", encoding="utf-8")
             boot.mkdir()
             seven = boot / "7zr.exe"
-            shutil.copy2(os.environ["DAFEIYU_7ZR_TEST"], seven)
+            shutil.copy2(os.environ["QQBOTAI_7ZR_TEST"], seven)
             subprocess.run([str(seven), "a", str(boot / "payload.7z"), ".\\*"],
                            cwd=source, check=True, capture_output=True)
             diagnostics.repair(target, boot)

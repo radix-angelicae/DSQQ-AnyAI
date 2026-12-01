@@ -13,6 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import account_bridge as bridge
+import ai_router
+import ai_routes
 import checks
 import configs
 import diagnostics
@@ -22,6 +25,7 @@ import official_binding
 import personalize
 import services
 import safe_logging
+import version as app_version
 from store import State, StateCorruptError, app_home, last_install, read_state, remember_install, restore_state_backup
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -31,8 +35,24 @@ TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml"}
 # 字段名 "deepseek" 是历史内部标识（state.json 里 DPAPI 加密的 AI Key 就叫这个名字）。
 # 改名会让旧安装无法解密已保存的凭证，因此保留；现在它代表「任意 AI 服务的 API Key」。
+# ai_account_credential 是「账号登录」模式粘贴的 OAuth 凭据 JSON 全文，同样走 DPAPI。
 SECRET_FIELDS = {"deepseek": "deepseek", "siliconflow": "siliconflow", "app_id": "doubao_app_id",
-                 "token": "doubao_token", "official_appid": "official_appid", "official_secret": "official_secret"}
+                 "token": "doubao_token", "official_appid": "official_appid", "official_secret": "official_secret",
+                 "ai_account_credential": "account_credential"}
+
+
+def _router_config(data: dict) -> dict:
+    """把 state 里的智能路由开关补齐成前端可用的干净值。"""
+    cfg = ai_router.default_config()
+    raw = (data or {}).get("smart_quota_router") or {}
+    if isinstance(raw, dict):
+        cfg.update({k: v for k, v in raw.items() if k in cfg})
+    cfg["enable"] = bool(cfg.get("enable"))
+    try:
+        cfg["port"] = ai_router.normalize_port(cfg.get("port"))
+    except ValueError:
+        cfg["port"] = ai_router.DEFAULT_PORT
+    return cfg
 
 
 def _ai_state(data: dict) -> dict:
@@ -47,7 +67,20 @@ def _ai_state(data: dict) -> dict:
             "ai_protocol": data.get("ai_protocol") or p["protocol"],
             "ai_proxy": data.get("ai_proxy") or "",
             "vision": bool(data.get("vision", False)),
-            "meme_llm": bool(data.get("meme_llm", False))}
+            "meme_llm": bool(data.get("meme_llm", False)),
+            "install_memes": bool(data.get("install_memes", personalize.DEFAULT_INSTALL_MEMES)),
+            # 账号登录：前端据此切换成「账号登录」填写框
+            "auth_mode": p.get("auth_mode", ""),
+            "account_label": data.get("account_label", ""),
+            "bridge_port": int(data.get("bridge_port") or bridge.DEFAULT_PORT),
+            "bridge_saved": bool((data.get("secrets") or {}).get("account_credential")),
+            # L1 多模型回退链：只回显「是否已保存 Key」，绝不回显明文
+            "ai_routes": ai_routes.public_routes(
+                [r for r in (data.get("ai_routes") or []) if isinstance(r, dict)],
+                saved=set((data.get("secrets") or {}).keys())),
+            "max_ai_routes": ai_routes.MAX_ROUTES,
+            # L3 智能额度路由：向导里只回显开关与端口，不下发任何账本里的 Key
+            "smart_quota_router": _router_config(data)}
 
 
 def _ai_local(base_url: str) -> bool:
@@ -172,17 +205,44 @@ class App:
         return web.status() if web else "starting"
 
     # ---------- 接口 ----------
+    def _bridge_available(self) -> bool:
+        """构建期把标记写进 boot/bridge/；装好后安装目录里也有。
+
+        向导阶段 payload 还没解压，靠 boot 里的标记判断「这个 exe 是否内置了桥接」，
+        没内置就在页面上直接提示用户，别等安装到一半才发现。
+        """
+        for base in (self.root, self.boot):
+            if base and (Path(base) / "bridge" / bridge.MARKER_NAME).is_file():
+                return True
+        return False
+
     def handle_info(self, _q) -> dict:
         ai = _ai_state(self.state.data if self.state else {})
+        common = {"app_version": app_version.APP_VERSION,
+                  "bridge_available": self._bridge_available(),
+                  "ai_presets": configs.ai_public(), **ai}
         if self.recovery:
             return {"mode": "recovery", "root": str(self.root), "profile": {"name": "小Q"},
-                    "recovery": self.recovery, "ai_presets": configs.ai_public(), **ai}
+                    "recovery": self.recovery, **common}
+        install_memes = bool(self.state.data.get("install_memes", personalize.DEFAULT_INSTALL_MEMES)) \
+            if self.state else personalize.DEFAULT_INSTALL_MEMES
         profile = (self.state.data.get("profile") if self.state else None) or \
-            personalize.default_profile(self.pack_dir())
-        return {"mode": self.mode, "default_path": last_install(self.home) or self.checks.default_install_path(),
+            personalize.default_profile(self.pack_dir(), install_memes=install_memes)
+        # default_path 只回显「新版记录里用户自己选过的路径」；没记录就用
+        # checks.default_install_path()（QQBotAI）。旧版记录目录不再读取，
+        # 所以路径页永远不会冒出旧文件夹名（用户这次反馈的真因）。
+        detected = last_install(self.home)
+        default_path = detected or self.checks.default_install_path()
+        can_repair = bool(self.root and any((self.root / name).is_dir() for name in ("astrbot", "runtime")))
+        if not can_repair and detected:
+            try:
+                can_repair = any((Path(detected) / name).is_dir() for name in ("astrbot", "runtime"))
+            except OSError:
+                pass
+        return {"mode": self.mode, "default_path": default_path,
                 "local_model_status": self.state.data.get("local_model_status") if self.state else None,
                 "root": str(self.root) if self.root else None, "profile": profile,
-                "can_repair": bool(self.root and any((self.root / name).is_dir() for name in ("astrbot", "runtime"))),
+                "can_repair": can_repair,
                 "platform": self.state.data.get("platform", "napcat") if self.state else "napcat",
                 "owner_qq": self.state.data.get("owner_qq", "") if self.state else "",
                 "memory": self.state.data.get("memory", "2" if self.state.data["secrets"].get("siliconflow") else "0") if self.state else "0",
@@ -191,7 +251,7 @@ class App:
                 "saved_keys": sorted(f for f, name in SECRET_FIELDS.items()
                                      if self.state and self.state.data["secrets"].get(name)) if self.state else [],
                 "voice_presets": [{"name": n, "voice": v} for n, v in personalize.VOICE_PRESETS],
-                "ai_presets": configs.ai_public(), **ai}
+                **common}
 
     def handle_path(self, body: dict) -> dict:
         path = str(body.get("path") or "").strip()
@@ -291,10 +351,26 @@ class App:
         return ok, msg
 
     def handle_check(self, body: dict) -> dict:
-        if body.get("field") == "doubao" and self.state:
+        field = str(body.get("field") or "")
+        if field == "route":
+            # 备用模型的 Key 框失焦时逐条 ping。复用主模型那条通用检查路径：
+            # 结果进同一个缓存，向导里改一个字不会重复发请求；本机模型
+            # 也沿用「安装时再部署验证」的短路，不会把第 2 页卡死。
+            ok, msg = self._check("deepseek", {**body, "field": "deepseek",
+                                               "allow_empty_key": True})
+            return {"ok": ok, "message": msg}
+        if field == "account":
+            # 账号登录：此刻本机桥接还没启动，只校验凭据格式；真实探测在安装期
+            # step_account_bridge 里拉起服务后做（先 /v1/models 再发一句 ping）。
+            try:
+                bridge.parse_credential(str(body.get("value") or ""))
+                return {"ok": True, "message": "凭据格式没问题；安装时会自动启动本机桥接并验证模型能应答"}
+            except ValueError as e:
+                return {"ok": False, "message": str(e)}
+        if field == "doubao" and self.state:
             body = {**body, "app_id": str(body.get("app_id") or "").strip() or self.state.get_secret("doubao_app_id"),
                     "token": str(body.get("token") or "").strip() or self.state.get_secret("doubao_token")}
-        ok, msg = self._check(str(body.get("field")), body)
+        ok, msg = self._check(field, body)
         return {"ok": ok, "message": msg}
 
     def handle_keys(self, body: dict) -> dict:
@@ -303,13 +379,14 @@ class App:
         official = self.state.data.get("platform") == "official"
         if official:
             qq = str(self.state.data.get("owner_qq") or "").strip()
-            if qq == "DAFEIYU_UNBOUND_OWNER":
+            if configs.is_unbound_owner(qq):
                 qq = ""
         elif not (qq.isdigit() and 5 <= len(qq) <= 12):
             errors["owner_qq"] = "QQ 号只能是 5 到 12 位数字"
         # 任意 AI：预设 + Base URL + 模型名。协议相关字段一律以预设为准，避免写坏 AstrBot 配置。
         pid = str(body.get("ai_preset") or self.state.data.get("ai_preset") or "deepseek")
         p = configs.preset(pid)
+        is_account = bridge.is_account_preset(p)
         changed = bool(body.get("ai_preset")) and body["ai_preset"] != self.state.data.get("ai_preset")
         if changed:
             base, model = body.get("ai_base_url") or p["base_url"], body.get("ai_model") or p["model"]
@@ -343,12 +420,33 @@ class App:
             meme_llm = bool(self.state.data.get("meme_llm", False))
         else:
             meme_llm = str(raw_meme).lower() in ("1", "true", "yes", "on")
+        # 表情包默认不装：不下载几百张图，也不进 exe。用户在第 2 页明确勾选才开启。
+        raw_install_memes = body.get("install_memes")
+        if raw_install_memes is None:
+            install_memes = bool(self.state.data.get("install_memes", personalize.DEFAULT_INSTALL_MEMES))
+        else:
+            install_memes = str(raw_install_memes).lower() in ("1", "true", "yes", "on")
         ai_local = _ai_local(ai["base_url"]) or not ai["need_key"]
+        account_label = str(body.get("account_label") or "").strip()[:64]
+        bridge_port = bridge.DEFAULT_PORT
+        if is_account:
+            try:
+                bridge_port = bridge.normalize_port(
+                    body.get("bridge_port") or self.state.data.get("bridge_port") or bridge.DEFAULT_PORT)
+            except ValueError as e:
+                return {"ok": False, "errors": {"bridge_port": str(e)}}
+            # 账号模式的 Base URL 一律指向本机桥接，不允许被改成云端地址。
+            # 运行时代理留给桥接自己（bridge_proxy），AstrBot 对 127.0.0.1 永远直连。
+            ai["base_url"] = bridge.base_url(bridge_port)
+            ai["need_key"] = False
+            ai_local = True
         # 改设置时只改一项：留空的用已经存着的那个（已经验过，不再跑一次网络检查）
         saved = self.state.data["secrets"]
         memory = str(body.get("memory", self.state.data.get("memory", "2" if body.get("siliconflow") or saved.get("siliconflow") else "0")))
         voice = str(body.get("voice", self.state.data.get("voice", "3" if body.get("app_id") or body.get("token") or saved.get("doubao_token") else "0")))
-        enabled = {"deepseek"} | ({"siliconflow"} if memory == "2" else set()) | ({"app_id", "token"} if voice == "3" else set())
+        enabled = ({"ai_account_credential"} if is_account else {"deepseek"}) \
+            | ({"siliconflow"} if memory == "2" else set()) \
+            | ({"app_id", "token"} if voice == "3" else set())
         if official:
             enabled |= {"official_appid", "official_secret"}
         vals = {}
@@ -370,6 +468,54 @@ class App:
                 errors["official_appid"] = "已经绑定主人，请保持同一个机器人的 AppID。更换机器人请使用新的安装目录。"
         if memory not in ("0", "2") or voice not in ("0", "3"):
             return {"ok": False, "errors": {"mode": "不支持的记忆或语音选项"}}
+        if is_account:
+            cred = vals.get("ai_account_credential") or ""
+            if not cred:
+                errors["ai_account_credential"] = "把桥接生成的凭据 JSON 全文粘进来"
+            else:
+                try:
+                    bridge.parse_credential(cred)
+                except ValueError as e:
+                    errors["ai_account_credential"] = str(e)
+        # ---- L1 备用模型回退链 ---------------------------------------------
+        # 前端不传这个字段（老界面 / 单测）时沿用已保存的；传空数组表示主动清空。
+        raw_routes = body.get("ai_routes")
+        if raw_routes is None:
+            raw_routes = self.state.data.get("ai_routes") or []
+        bridge_api_key = ""
+        if is_account:
+            try:
+                bridge_api_key = self.state.get_secret("bridge_api_key") or ""
+            except (ValueError, OSError):
+                pass
+        try:
+            routes = ai_routes.normalize_routes(
+                raw_routes,
+                saved_keys=lambda name: self.state.get_secret(name),
+                existing=self.state.data.get("ai_routes") or [],
+                bridge_api_key=bridge_api_key)
+        except ai_routes.RouteError as e:
+            errors["ai_routes"] = str(e)
+            routes = []
+        # ---- L3 智能额度路由开关 -------------------------------------------
+        # 前端不传（旧界面 / 单测）沿用已保存的；传对象表示本次要改。
+        router_cfg = _router_config(self.state.data)
+        raw_router = body.get("smart_quota_router")
+        if raw_router is not None:
+            try:
+                if not isinstance(raw_router, dict):
+                    raise ValueError("智能额度路由开关格式不对")
+                merged = {**router_cfg, **{k: v for k, v in raw_router.items() if k in router_cfg}}
+                truthy = lambda v: v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
+                merged["enable"] = bool(truthy(merged.get("enable", False)))
+                merged["sticky_session"] = bool(truthy(merged.get("sticky_session", True)))
+                merged["port"] = ai_router.normalize_port(merged.get("port"))
+                merged["max_upstream_attempts"] = max(1, min(20, int(merged.get("max_upstream_attempts") or 6)))
+                merged["probe_max_tokens"] = max(1, min(64, int(merged.get("probe_max_tokens") or 8)))
+                merged["stream_first_chunk_timeout_ms"] = max(0, min(5000, int(merged.get("stream_first_chunk_timeout_ms") or 500)))
+                router_cfg = merged
+            except (TypeError, ValueError) as e:
+                errors["smart_quota_router"] = str(e)
         if errors:
             return {"ok": False, "errors": errors}
         if official:
@@ -379,6 +525,8 @@ class App:
         for field in ("deepseek", "siliconflow"):
             if field == "siliconflow" and memory == "0":
                 continue
+            if is_account and field == "deepseek":
+                continue  # 本地桥接此刻还没起，真实探测放到安装期 step_account_bridge
             if field == "deepseek":
                 if not vals[field] and not ai_local:
                     errors[field] = "这个 AI 服务需要 API Key"
@@ -397,13 +545,25 @@ class App:
             ok, msg = self._check("doubao", {"app_id": vals["app_id"], "token": vals["token"]})
             if not ok:
                 errors["doubao"] = msg
+        # 每条备用也真发一句 ping，避免「配置写好了但备用全是坏的」。
+        # 复用同一个 _checked 缓存：向导里逐条检查过的这里不会重复发请求。
+        for r in routes:
+            ok, msg = self._check("deepseek", {
+                "field": "deepseek", "value": r.get("key", ""),
+                "ai_preset": r["preset"], "ai_base_url": r["base_url"],
+                "ai_model": r["model"], "ai_provider": r["provider"],
+                "ai_type": r["type"], "ai_protocol": r["protocol"],
+                "ai_proxy": r["proxy"], "vision": r["vision"],
+                "allow_empty_key": True})
+            if not ok:
+                errors[f"ai_routes.{r['id']}"] = f"备用「{r['label']}」：{msg}"
         if errors:
             return {"ok": False, "errors": errors}
         with self._lock:
             if official:
                 # A binding confirmation may have completed during the network checks.
                 qq = self.state.data.get("owner_qq") or ""
-                if qq == "DAFEIYU_UNBOUND_OWNER":
+                if configs.is_unbound_owner(qq):
                     qq = ""
                 changed = any(vals[f] != self.state.get_secret(f) for f in ("official_appid", "official_secret"))
                 if changed and not qq:
@@ -411,11 +571,25 @@ class App:
             for field, name in SECRET_FIELDS.items():
                 if vals[field]:
                     self.state.set_secret(name, vals[field])
+            # 每条备用一个独立的 DPAPI 条目；take_secrets 顺手把明文从路由里剥掉，
+            # state.json 是明文 JSON，绝不能留 Key。
+            for name, value in ai_routes.take_secrets(routes):
+                self.state.set_secret(name, value)
+            if is_account:
+                # 本地桥接自己的 api-key 随机生成一次、之后复用；AstrBot 与探测都用它。
+                # 不进 SECRET_FIELDS，因为它不是用户要填的字段。
+                if not (self.state.data.get("secrets") or {}).get("bridge_api_key"):
+                    self.state.set_secret("bridge_api_key", secrets.token_urlsafe(24))
             self.state.data.update(owner_qq=qq, keys_ok=True, memory=memory, voice=voice,
                                    ai_preset=ai["preset_id"], ai_base_url=ai["base_url"],
                                    ai_model=ai["model"], ai_provider=ai["provider"],
                                    ai_type=ai["type"], ai_protocol=ai["protocol"],
-                                   ai_proxy=proxy, vision=vision, meme_llm=meme_llm)
+                                   ai_proxy=proxy, vision=vision, meme_llm=meme_llm,
+                                   install_memes=install_memes,
+                                   auth_mode=p.get("auth_mode", ""), account_label=account_label,
+                                   bridge_port=bridge_port, bridge_proxy=proxy,
+                                   bridge_provider=p.get("bridge_provider", ""),
+                                   ai_routes=routes, smart_quota_router=router_cfg)
             self.state.save()
             self.installer.provide("keys", {"owner_qq": qq})
         return {"ok": True}
@@ -431,7 +605,8 @@ class App:
 
     def handle_profile(self, body: dict) -> dict:
         profile = {k: body.get(k) for k in ("name", "persona", "voice", "memes")}
-        if err := personalize.validate_profile(profile):
+        install_memes = bool(self.state.data.get("install_memes", personalize.DEFAULT_INSTALL_MEMES))
+        if err := personalize.validate_profile(profile, install_memes=install_memes):
             return {"ok": False, "message": err}
         self.state.data["profile"] = profile
         self.state.save()
@@ -459,17 +634,18 @@ class App:
         return hashlib.sha256(png).hexdigest() if png else ""
 
     def handle_refresh_qr(self, _b) -> dict:
-        """手动换一张码。NapCat 报「已登录」时只换码没用，得连它一起重启。"""
+        """手动换一张码；不在这里自动启动任何服务。
+
+        NapCat 报「已登录」时只换码没用：清掉记下的 QQ 号并停掉 NapCat，
+        由用户显式点「让她上线」才会重新启动。绝不做开机自启动或隐式启动。
+        """
         web = self.napcat()
         if web and "已登录" in web.last_error:
-            # -q 快速登录会卡住这个账号，清掉记下的 QQ 号，重启后回到扫码
             self.state.data.pop("qq", None)
             self.state.save()
             services.stop(self.state, "napcat")
             self._web = None
-            if self.mode == "status":
-                self.handle_start({})
-            return {"ok": True, "message": "正在重启 NapCat，二维码大概 30 秒后出来"}
+            return {"ok": True, "message": "已停止旧 QQ 连接并清除快速登录；请点「让她上线」重新出码"}
         try:
             web.refresh_qr()
         except Exception as e:
@@ -497,6 +673,18 @@ class App:
             self.state.reload_pids()
             self.state.save()
 
+    def _router_status(self) -> dict:
+        cfg = _router_config(self.state.data if self.state else {})
+        if not cfg["enable"]:
+            return {"enabled": False, "ok": False, "port": cfg["port"], "offline": True}
+        remote = ai_router.router_status(cfg["port"], timeout=1)
+        return {"enabled": True, "port": cfg["port"], "ok": bool(remote.get("ok")),
+                "offline": bool(remote.get("offline")), "summary": remote.get("summary", {}),
+                "message": remote.get("message", "")}
+
+    def handle_router_status(self, _q) -> dict:
+        return self._router_status()
+
     def handle_status(self, _q) -> dict:
         starting = bool(self._starter and self._starter.progress()["running"])
         err = next((s["message"] for s in (self._starter.progress()["steps"] if self._starter else [])
@@ -510,8 +698,11 @@ class App:
                 if name not in found or pid in found[name]:
                     continue
                 if services.is_running(pid):
-                    expected = self.layout.python if name == "astrbot" else self.layout.napcat / "node.exe"
-                    if services.process_path(pid) == expected.resolve():
+                    try:
+                        expected = services._expected_exe(name, self.layout)
+                    except KeyError:
+                        continue
+                    if services.process_path(pid) == expected:
                         found[name].append(pid)
         except PermissionError:
             return {"astrbot": None, "napcat": None, "permission_denied": True,
@@ -530,18 +721,27 @@ class App:
                 "local_model_active": local_model.runtime_target(disk) is not None,
                 "local_model_released": bool(disk.get("local_model_released", False)),
                 "login": login, "starting": starting, "error": err, "qq": self.state.data.get("qq") or "",
+                "manual_start_required": not bool(found["astrbot"]) and not bool(found["napcat"]) and not starting,
+                "router_status": self._router_status(),
                 "login_error": web.last_error if web else "", "qr_revision": self.qr_revision() if login in ("need_scan", "scanned", "error") else ""}
 
-    def handle_start(self, _b) -> dict:
+    def handle_start(self, body: dict) -> dict:
+        # 唯一的启动入口：只有状态页「让她上线」会带 manual=true。
+        # 双击 QQBotAI / 打开状态页 / 电脑开机都不再隐式启动任何服务。
+        if body.get("manual") is not True:
+            return {"ok": False, "message": "启动已改为手动：请双击 QQBotAI 打开状态页后，点「让她上线」。"}
         with self._lock:
             if self.quitting:
                 return {"ok": False, "message": "正在退出，无法启动。"}
             services.allow_start(self.state)
             if not (self._starter and self._starter.progress()["running"]):
-                # 开机后自动触发的 /api/start 也走这里：先把本地模型服务幂等拉起，
-                # 再启动 AstrBot，否则 11434 没人监听，她只会回连接错误。
-                steps = [installer.Step("local_model", "确认本地模型服务",
+                # 先后顺序：账号桥接 / 本地模型 / L3 网关 都要在 AstrBot 之前起来。
+                steps = [installer.Step("account_bridge", "确认账号登录桥接",
+                                        installer.step_account_bridge),
+                         installer.Step("local_model", "确认本地模型服务",
                                         installer.step_runtime_local_model),
+                         installer.Step("ai_router", "确认智能额度路由（开关打开才执行）",
+                                        installer.step_ai_router),
                          installer.Step("astrbot", "启动 AstrBot", installer.ensure_astrbot)]
                 if self.state.data.get("platform") == "official":
                     steps.append(installer.Step("qq", "确认 QQ 连接", installer.wait_official))
@@ -608,13 +808,25 @@ class App:
             if "local_model" not in keys and any(
                     s["key"] == "local_model" for s in self.installer.progress()["steps"]):
                 keys.insert(0, "local_model")
+            # stop_all 也会停掉本机桥接；账号登录模式下重启必须重新拉起，
+            # 否则 AstrBot 指向 127.0.0.1 却没人监听。
+            if (self.state.data.get("auth_mode") == "account"
+                    and "account_bridge" not in keys):
+                keys.insert(0, "account_bridge")
+            # stop_all 也会停掉 L3 网关；开关打开时任何重启路径都要重新拉起，
+            # 否则 AstrBot 指向 127.0.0.1:8318 却没人监听。
+            router_on = bool((self.state.data.get("smart_quota_router") or {}).get("enable"))
+            router_step = any(s["key"] == "ai_router" for s in self.installer.progress()["steps"])
+            if (router_on or router_step) and "ai_router" not in keys:
+                pos = keys.index("local_model") + 1 if "local_model" in keys else 0
+                keys.insert(pos, "ai_router")
             self.installer.redo(keys)
         finally:
             self._lock.release()
         return {"ok": True}
 
     def handle_apply(self, _b) -> dict:
-        return self._restart_steps(["configs", "local_model", "llm_wire",
+        return self._restart_steps(["configs", "account_bridge", "local_model", "ai_router", "llm_wire",
                                     "astrbot", "napcat", "import", "login"])
 
     def handle_reconnect(self, _b) -> dict:
@@ -659,10 +871,12 @@ class App:
     def handle_ai_diagnose(self, body: dict) -> dict:
         if body.get("consent") is not True:
             return {"ok": False, "message": "需要同意把固定诊断码发给当前配置的 AI 才能分析。"}
-        key = self.state.get_secret("deepseek")
+        ai = _ai_state(self.state.data)
+        # 账号登录没有云端 API Key，用的是本机桥接自己的 api-key。
+        key = self.state.get_secret("bridge_api_key") if ai.get("auth_mode") == "account" \
+            else self.state.get_secret("deepseek")
         if not key:
             return {"ok": False, "message": "当前 AI 未配置 API Key，无法使用补充解释。"}
-        ai = _ai_state(self.state.data)
         report = diagnostics.inspect(self.root)
         try:
             # 函数名沿用旧名（旧界面与单测兼容），实际已按当前服务商发请求
@@ -681,7 +895,7 @@ class App:
             return {"ok": False, "message": "请先完成官方机器人凭证设置。"}
         with self._lock:
             owner = self.state.data.get("owner_qq")
-            if owner and owner != "DAFEIYU_UNBOUND_OWNER":
+            if owner and not configs.is_unbound_owner(owner):
                 return {"ok": True, "bound": True}
             code = official_binding.create(self.root)
             session = official_binding.session_id(self.root)
@@ -708,14 +922,14 @@ class App:
             return {"ok": False, "message": "当前不能绑定主人。"}
         with self._lock:
             owner = self.state.data.get("owner_qq")
-            if owner and owner != "DAFEIYU_UNBOUND_OWNER":
+            if owner and not configs.is_unbound_owner(owner):
                 self.installer.provide("official_bound", {"owner_qq": owner})
                 return {"ok": True}
             expected = str(body.get("candidate_id") or "")
             if not expected or expected != official_binding.session_id(self.root):
                 return {"ok": False, "message": "绑定请求已失效，请重新获取绑定码。"}
             candidate = official_binding.candidate(self.root)
-            if not candidate or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", candidate) or candidate == "DAFEIYU_UNBOUND_OWNER":
+            if not candidate or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", candidate) or configs.is_unbound_owner(candidate):
                 return {"ok": False, "message": "无法确认绑定身份，请重试。"}
             self.state.data["owner_qq"] = candidate
             try:
@@ -741,6 +955,7 @@ class App:
 
     GET = {"/api/info": handle_info, "/api/progress": handle_progress, "/api/login": handle_login,
            "/api/done": handle_done, "/api/status": handle_status, "/api/diagnose": handle_diagnose,
+           "/api/router_status": handle_router_status,
            "/api/official_bind": handle_official_bind}
     POST = {"/api/path": handle_path, "/api/check": handle_check, "/api/keys": handle_keys,
             "/api/recover": handle_recover,

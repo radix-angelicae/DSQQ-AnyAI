@@ -297,7 +297,7 @@ class UninstallTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "清理程序"):
                 uninstall.uninstall(self.root, self.state, home=self.home, desktop=self.desktop)
         self.assertFalse(State.load(self.root).data.get("uninstalling"))
-        logs = list(self.base.glob("dafeiyu-uninstall-*/uninstall.log"))
+        logs = list(self.base.glob("QQBotAI-uninstall-*/uninstall.log"))
         self.assertEqual(len(logs), 1)
         self.assertIn("FAILED", logs[0].read_text(encoding="utf-8-sig"))
 
@@ -309,7 +309,7 @@ class UninstallTest(unittest.TestCase):
              mock.patch.object(uninstall.subprocess, "Popen", side_effect=OSError(secret)):
             with self.assertRaisesRegex(RuntimeError, "日志"):
                 uninstall.uninstall(self.root, self.state, home=self.home, desktop=self.desktop)
-        logs = list(self.base.glob("dafeiyu-uninstall-*/uninstall.log"))
+        logs = list(self.base.glob("QQBotAI-uninstall-*/uninstall.log"))
         self.assertEqual(len(logs), 1)
         log = logs[0].read_text(encoding="utf-8-sig")
         self.assertIn("OSError", log)

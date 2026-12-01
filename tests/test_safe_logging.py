@@ -12,7 +12,7 @@ class SafeLoggingTest(unittest.TestCase):
         text = '\x1b[31mERROR PID=123456 WinError 5 code=45000030 QQ=374451537 Authorization: Bearer private-token\n'
         text += 'WebUi Token: abc123secret\n"password": "a secret with spaces"\n'
         text += 'GET https://example.test/api?token=link-secret&uin=374451537\n'
-        text += 'File "C:\\Users\\private-name\\DaFeiYu\\astrbot\\main.py", line 8\n'
+        text += 'File "C:\\Users\\private-name\\QQBotAI\\astrbot\\main.py", line 8\n'
         text += "ModuleNotFoundError: No module named 'astrbot'"
         value = logs.sanitize(text)
         for secret in ('private-token', 'abc123secret', 'a secret with spaces', 'link-secret', '374451537', 'private-name', '\x1b'):

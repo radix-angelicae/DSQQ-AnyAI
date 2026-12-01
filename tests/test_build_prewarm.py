@@ -32,9 +32,14 @@ class ImportVerdictTest(unittest.TestCase):
         self.assertEqual(v["hard"], ["插件 meme_manager"])
         self.assertEqual(v["soft"], [])
 
-    def test_meme_pack_and_global_settings_are_hard(self):
+    def test_meme_pack_is_soft_but_global_settings_is_hard(self):
+        # 表情包是可选素材：跳过完整性检验，GitHub 抽风不中断构建。
         v = build.evaluate_import_result(result("表情包 blue-fat-fish-meme-pack", "全局设置"))
-        self.assertEqual(set(v["hard"]), {"表情包 blue-fat-fish-meme-pack", "全局设置"})
+        self.assertEqual(v["soft"], ["表情包 blue-fat-fish-meme-pack"])
+        self.assertEqual(v["hard"], ["全局设置"])
+        v2 = build.evaluate_import_result(result("表情包默认用的几套", "表情包"), strict=True)
+        self.assertEqual(len(v2["soft"]), 2)
+        self.assertEqual(v2["hard"], [])
 
     def test_fatal_from_importer_stops_build(self):
         v = build.evaluate_import_result(result(fatal="RuntimeError: 后台没起来"))
@@ -64,7 +69,8 @@ class StageReuseTest(unittest.TestCase):
     def make_stage(self, root: Path) -> Path:
         stage = root / ".tmp" / "build" / "stage"
         for rel in ("runtime/python/python.exe", "astrbot/main.py",
-                    "pack/tools/import_dafeiyu.py", "app/server.py"):
+                    "pack/tools/import_dafeiyu.py",
+                    *(f"app/{name}" for name in build.APP_REQUIRED_MODULES)):
             p = stage / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("x", encoding="utf-8")
@@ -117,7 +123,8 @@ class MainFlowTest(unittest.TestCase):
             work = root / ".tmp" / "build"
             stage = work / "stage"
             for rel in ("runtime/python/python.exe", "astrbot/main.py",
-                        "pack/tools/import_dafeiyu.py", "app/server.py"):
+                        "pack/tools/import_dafeiyu.py",
+                        *(f"app/{name}" for name in build.APP_REQUIRED_MODULES)):
                 p = stage / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("x", encoding="utf-8")
@@ -126,7 +133,7 @@ class MainFlowTest(unittest.TestCase):
                 (stage / "runtime" / "python" / "Lib" / "site-packages" / name).mkdir(
                     parents=True, exist_ok=True)
             out = root / "dist"
-            exe = out / "QQBotAI-v1.2.0.exe"
+            exe = out / build.app_version.EXE_NAME
 
             def fake_package(stage_, dl_, out_, name):
                 out_.mkdir(parents=True, exist_ok=True)

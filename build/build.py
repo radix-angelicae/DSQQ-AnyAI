@@ -1,4 +1,4 @@
-"""维护者用：组装并打出 dist/QQBotAI-v1.2.0.exe。需要联网、Windows。
+"""维护者用：组装并打出 dist/ 下的 QQBotAI exe（版本号统一见 app/version.py）。需要联网、Windows。
 
     python build/build.py [--skip-download] [--out dist] [--proxy URL] [--no-proxy] [--name 文件名.exe]
 
@@ -98,6 +98,13 @@ HERE = Path(__file__).resolve().parent
 WORK = ROOT / ".tmp" / "build"
 DOWNLOADS = ROOT / "downloads"
 sys.path.insert(0, str(ROOT / "app"))
+import version as app_version  # noqa: E402  版本号单一来源
+
+# 账号登录的可选资源：CLIProxyAPI 的 Windows amd64 zip。上游资产名随版本变化，
+# 不硬编码 URL；维护者手动放进 downloads/ 或用 --cliproxapi-url / 环境变量指定。
+BRIDGE_ZIP = "cliproxapi.zip"
+BRIDGE_URL_ENV = "DSQQ_CLIPROXYAPI_URL"
+BRIDGE_MARKER = "available.txt"
 
 
 def sfx_config_text() -> str:
@@ -143,7 +150,7 @@ def fetch(url: str, dest: Path, retries: int = 3) -> None:
     last = None
     for attempt in range(1, retries + 1):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "QQBotAI-Build/1.2"})
+            req = urllib.request.Request(url, headers={"User-Agent": app_version.BUILD_UA})
             with urllib.request.urlopen(req, timeout=180) as r, open(tmp, "wb") as f:
                 total = int(r.headers.get("Content-Length") or 0)
                 got = 0
@@ -257,6 +264,73 @@ def download(dl: Path, skip: bool) -> None:
         path = DOWNLOADS / name
         if not zipfile.is_zipfile(path):
             raise SystemExit(f"{path} 不是有效 zip，请删除后重跑；或手动放入正确的 {name}。")
+
+
+def download_bridge(skip: bool, url: str | None = None) -> None:
+    """账号登录桥接是**可选资源**：没有它也能构建，只是三家账号登录安装时会提示缺程序。
+
+    上游 Release 资产名随版本变化且可能删库，所以不写死下载地址：
+      1. downloads/cliproxapi.zip 已有真 zip → 直接用；
+      2. 否则用 --cliproxapi-url / DSQQ_CLIPROXYAPI_URL 下载；
+      3. 都没有 → 打警告继续，绝不阻断主构建（也不会把体积变大）。
+    """
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    dest = DOWNLOADS / BRIDGE_ZIP
+    if dest.is_file() and not is_placeholder(dest):
+        print(f"  {BRIDGE_ZIP} 已存在（{dest.stat().st_size / 1048576:.1f} MB），账号登录桥接会随包分发")
+        return
+    url = url or os.environ.get(BRIDGE_URL_ENV)
+    if url and not skip:
+        print(f"下载账号登录桥接：{url}")
+        try:
+            fetch(url, dest)
+        except RuntimeError as e:
+            print(f"  ⚠ 桥接下载失败（不阻断构建）：{e}")
+            dest.unlink(missing_ok=True)
+        else:
+            if zipfile.is_zipfile(dest):
+                return
+            print("  ⚠ 下载到的不是有效 zip，已丢弃")
+            dest.unlink(missing_ok=True)
+    print("  ⚠ 本次不内置账号登录桥接：向导里三家账号登录仍可选，但安装时会提示缺少 bridge/cli-proxy-api.exe。")
+    print(f"    要内置：把 CLIProxyAPI 的 Windows amd64 zip 改名 {BRIDGE_ZIP} 放到 {DOWNLOADS}/，")
+    print(f"    或用 --cliproxapi-url URL / 环境变量 {BRIDGE_URL_ENV} 让构建脚本代下，再重跑一键构建。")
+
+
+def install_bridge(stage: Path) -> bool:
+    """把桥接 zip 里的 cli-proxy-api.exe 平铺进 stage/bridge/，并写可用标记。
+
+    返回是否成功内置。失败只警告，不影响其它组件的组装。
+    """
+    src = DOWNLOADS / BRIDGE_ZIP
+    dest = stage / "bridge"
+    if dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+    if not (src.is_file() and zipfile.is_zipfile(src)):
+        return False
+    tmp = WORK / "bridge-extract"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        unzip(src, tmp)
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as e:
+        print(f"  ⚠ 解压桥接包失败（不阻断构建）：{e}")
+        return False
+    exe = next((p for p in tmp.rglob("*.exe") if p.name.lower() == "cli-proxy-api.exe"), None)
+    if exe is None:
+        print("  ⚠ 桥接包里没找到 cli-proxy-api.exe（不阻断构建）")
+        return False
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(exe, dest / "cli-proxy-api.exe")
+    for p in tmp.rglob("*"):
+        if p.is_file() and p.name.lower() in ("license", "license.md", "license.txt", "readme.md"):
+            shutil.copy2(p, dest / p.name)
+    (dest / BRIDGE_MARKER).write_text(
+        "本包内置 CLIProxyAPI（MIT）作为账号登录的本机桥接；凭据由安装器写入 bridge/auth/。\n"
+        "上游：https://github.com/router-for-me/CLIProxyAPI\n"
+        "第三方 OAuth 桥接可能违反厂商服务条款，仅供个人合法学习与自用测试。\n",
+        encoding="utf-8")
+    print(f"  已内置账号登录桥接：{dest / 'cli-proxy-api.exe'}")
+    return True
 
 
 def unzip(src: Path, dest: Path) -> None:
@@ -414,9 +488,13 @@ def assemble(stage: Path, dl: Path) -> None:
     unzip(DOWNLOADS / "astrbot.zip", layout.astrbot / "data" / "dist")
     normalize_dashboard(layout.astrbot / "data" / "dist")
     unzip(DOWNLOADS / "napcat-node.zip", layout.napcat)
-    shutil.copytree(ROOT / "vendor" / "dafeiyu-config-pack", layout.pack)
-    shutil.copytree(ROOT / "app", layout.app, ignore=shutil.ignore_patterns("__pycache__"))
+    # 旧版编译产物里还留着旧品牌字样（源码早已改掉），必须连 __pycache__
+    # 一起排除，否则会被 copytree 带进 stage、再打进 exe，用户还能翻到旧文案。
+    _no_cache = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+    shutil.copytree(ROOT / "vendor" / "dafeiyu-config-pack", layout.pack, ignore=_no_cache)
+    shutil.copytree(ROOT / "app", layout.app, ignore=_no_cache)
     pip_install(layout.python, layout.astrbot / "requirements.txt")
+    install_bridge(stage)
 
 
 # ---- 预热结果分级 ----
@@ -426,12 +504,16 @@ def assemble(stage: Path, dl: Path) -> None:
 OPTIONAL_PLUGINS = {"astrbot_plugin_qzone", "astrbot_plugin_qqprofile"}
 # 构建期没有真实豆包凭据，语音试念必然失败；插件本身装好就够了。
 ALWAYS_TOLERATED = {"语音"}
+# 表情包是可选资源：默认整段跳过，即便用户开启了、GitHub 抽风下不动，
+# 也绝不因「完整性检验」中断构建（上层 import_results.py 同口径）。
+MEME_RESULT_PREFIX = "表情包"
 
 
 def evaluate_import_result(res: dict, strict: bool = False) -> dict:
     """把 --result-json 拆成 fatal / 致命项 / 可容忍警告项，纯函数方便单测。
 
     strict=True 时除「语音」外任何失败都算致命，用于网络恢复后补齐全量插件。
+    表情包永远不算 hard：它是可选素材，不是安装包完整性的判据。
     """
     optional = {f"插件 {p}" for p in OPTIONAL_PLUGINS}
     fatal, hard, soft = res.get("fatal"), [], []
@@ -439,6 +521,9 @@ def evaluate_import_result(res: dict, strict: bool = False) -> dict:
         if item.get("ok"):
             continue
         name = item.get("name", "")
+        if name.startswith(MEME_RESULT_PREFIX):
+            soft.append(name)
+            continue
         tolerated = (name in ALWAYS_TOLERATED or (not strict and (
             name in optional or name.startswith("关闭不兼容插件 "))))
         (soft if tolerated else hard).append(name)
@@ -450,6 +535,12 @@ def evaluate_import_result(res: dict, strict: bool = False) -> dict:
 ASSEMBLE_PIP_PROBES = ("aiohttp", "fastapi", "anthropic", "apscheduler", "loguru")
 
 
+# app/ 下必须存在的关键模块。L1 备用模型回退链与 L3 智能额度路由都是新增文件，
+# 复用上次 stage 时若缺了其中任何一个，宁可重新组装，也不要打出一个半新的 exe。
+APP_REQUIRED_MODULES = ("server.py", "ai_routes.py", "ai_router.py", "quota_ledger.py",
+                        "route_select.py", "protocol_adapter.py")
+
+
 def stage_is_complete(stage: Path) -> bool:
     """上次构建停在预热阶段时，stage 已经组装好，可以直接复用再跑一次导入工具。
 
@@ -458,8 +549,8 @@ def stage_is_complete(stage: Path) -> bool:
     must = [stage / "runtime" / "python" / "python.exe",
             stage / "astrbot" / "main.py",
             stage / "pack" / "tools" / "import_dafeiyu.py",
-            stage / "app" / "server.py",
             stage / "napcat"]
+    must += [stage / "app" / name for name in APP_REQUIRED_MODULES]
     if not all(p.exists() for p in must):
         return False
     site = stage / "runtime" / "python" / "Lib" / "site-packages"
@@ -472,9 +563,11 @@ def should_assemble_stage(stage: Path, fresh: bool = False) -> bool:
 
 
 def prewarm(stage: Path, strict: bool = False) -> list[str]:
-    """构建期跑一次导入工具：插件、插件依赖、表情包都下进 stage。返回要扫的敏感串。
+    """构建期跑一次导入工具：插件与插件依赖下进 stage。返回要扫的敏感串。
 
-    可选插件装不上只警告、不阻断构建（导入工具自己的提示也是「再运行一次，装好的会跳过」）。
+    表情包**不下载**（answers 里 install_memes=False），几百张图不再进 exe，
+    体积能小一大截；用户需要时在安装向导里开启，由安装阶段按需下载。
+    可选插件装不上只警告、不阻断构建。
     """
     import configs
     import personalize
@@ -502,7 +595,9 @@ def prewarm(stage: Path, strict: bool = False) -> list[str]:
                                   password=secrets["dashboard_password"], owner_qq="10000",
                                   secrets_dir=work / "s", sf_key="", app_id="build-app", token="build-token")
         data = json.loads(answers.read_text(encoding="utf-8"))
-        data.update(memory="0", voice="3")
+        # 构建期绝不下载表情包：几百张图是 exe 体积的大头，且 GitHub 抽风会拖垮预热。
+        # 用户需要时在向导「更多能力」里开启，安装阶段再按需下载。
+        data.update(memory="0", voice="3", install_memes=False)
         answers.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         run([layout.python, "-X", "utf8", layout.pack / "tools" / "import_dafeiyu.py",
              "--answers", answers, "--result-json", result])
@@ -524,6 +619,29 @@ def prewarm(stage: Path, strict: bool = False) -> list[str]:
     return ["sk-build", "build-app", "build-token", *secrets.values()]
 
 
+MEME_ASSET_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".apng", ".svg"}
+
+
+def strip_meme_assets(stage: Path) -> int:
+    """兜底：复用旧 stage 时，清掉上一次预热下载的表情包图片。
+
+    只删 astrbot/data 下路径含 meme_manager / meme_pack / /memes/ 的图片，
+    不碰插件代码、配置、前端 dist 资源，避免误伤。新构建的 stage 本来就没有这些图。
+    """
+    data = stage / "astrbot" / "data"
+    if not data.is_dir():
+        return 0
+    removed = 0
+    for p in data.rglob("*"):
+        if not p.is_file() or p.suffix.lower() not in MEME_ASSET_EXTS:
+            continue
+        rel = str(p.relative_to(data)).lower().replace("\\", "/")
+        if "meme_manager" in rel or "meme_pack" in rel or "/memes/" in rel:
+            p.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
 def clean(stage: Path, needles: list[str]) -> None:
     data = stage / "astrbot" / "data"
     for name in ("cmd_config.json", "cmd_config.json.bak"):
@@ -535,7 +653,12 @@ def clean(stage: Path, needles: list[str]) -> None:
         shutil.rmtree(data / d, ignore_errors=True)
     for p in list(stage.rglob("__pycache__")):
         shutil.rmtree(p, ignore_errors=True)
+    for p in list(stage.rglob("*.pyc")):
+        p.unlink(missing_ok=True)
     shutil.rmtree(stage / "logs", ignore_errors=True)
+    n = strip_meme_assets(stage)
+    if n:
+        print(f"  清掉 {n} 个残留的表情包图片（默认不内置）", flush=True)
     leaks = scan_for_secrets(stage, needles)
     if leaks:
         raise SystemExit("stage 里还有敏感串：\n" + "\n".join(map(str, leaks)))
@@ -548,12 +671,19 @@ def package(stage: Path, dl: Path, out: Path, name: str) -> Path:
     for p in (WORK / "payload.7z", WORK / "boot.7z"):
         p.unlink(missing_ok=True)
     run([seven, "a", WORK / "payload.7z", f"{stage}\\*", "-mx=7"])
+    _no_cache = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
     shutil.copytree(stage / "runtime" / "python", boot / "runtime" / "python",
                     ignore=lambda d, names: ["site-packages"] if Path(d).name == "Lib" else [])
-    shutil.copytree(stage / "app", boot / "app")
+    shutil.copytree(stage / "app", boot / "app", ignore=_no_cache)
     # 向导第 1 页就要读配置包算默认人设，boot 阶段还没解 payload，所以 pack 得带一份（只有 1 MB）
-    shutil.copytree(stage / "pack", boot / "pack")
+    shutil.copytree(stage / "pack", boot / "pack", ignore=_no_cache)
     shutil.copy2(seven, boot / "7zr.exe")
+    # 向导第 1 页就要知道「这个 exe 有没有内置账号登录桥接」：payload 还没解压，
+    # 只带一个几字节的标记文件（真正的 exe 在 payload.7z 里）。
+    marker = stage / "bridge" / BRIDGE_MARKER
+    if marker.is_file():
+        (boot / "bridge").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(marker, boot / "bridge" / BRIDGE_MARKER)
     shutil.move(str(WORK / "payload.7z"), boot / "payload.7z")
     run([seven, "a", WORK / "boot.7z", f"{boot}\\*", "-mx=1"])
     run([seven, "e", dl / "lzma.7z", f"-o{WORK}", "-r", "7zSD.sfx", "-y"])
@@ -574,7 +704,9 @@ def main() -> None:
     ap.add_argument("--proxy", default=os.environ.get("DSQQ_PROXY", DEFAULT_PROXY),
                     help=f"下载代理，默认 {DEFAULT_PROXY}")
     ap.add_argument("--no-proxy", action="store_true", help="直连，不用代理")
-    ap.add_argument("--name", default="QQBotAI-v1.2.0.exe")
+    ap.add_argument("--name", default=app_version.EXE_NAME)
+    ap.add_argument("--cliproxapi-url", default=None,
+                    help=f"账号登录桥接的 Windows zip 下载地址；也可手动把包改名 {BRIDGE_ZIP} 放进 downloads/")
     ap.add_argument("--strict-plugins", action="store_true",
                     help="任何插件预热失败都中断构建（默认只有可选增强失败时降级警告并继续）")
     ap.add_argument("--fresh-stage", action="store_true",
@@ -590,12 +722,16 @@ def main() -> None:
     print("构建下载代理：" + apply_proxy(proxy), flush=True)
     dl, stage = WORK / "dl", WORK / "stage"
     download(dl, args.skip_download)
+    download_bridge(args.skip_download, args.cliproxapi_url)
     if should_assemble_stage(stage, args.fresh_stage):
         shutil.rmtree(stage, ignore_errors=True)
         assemble(stage, dl)
     else:
         print(f"复用上次的 stage，跳过解压与 pip 安装：{stage}", flush=True)
         print("  上次没装上的插件会在预热时自动重试（已装好的自动跳过）。", flush=True)
+        # 上次没放桥接包、这次补放了：复用 stage 也要把它装进去，不必 --fresh-stage 全量重建。
+        if (DOWNLOADS / BRIDGE_ZIP).is_file() and not (stage / "bridge" / "cli-proxy-api.exe").is_file():
+            install_bridge(stage)
     clean(stage, prewarm(stage, strict=args.strict_plugins))
     exe = package(stage, dl, Path(args.out), args.name)
     digest = sha256(exe)

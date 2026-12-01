@@ -127,7 +127,8 @@ class PresetsTest(unittest.TestCase):
                 self.assertIn(k, p, (p.get("id"), k))
             self.assertIn(p["region"], ("cn", "overseas", "local"))
             self.assertIn(p["protocol"], ("openai", "anthropic"))
-            self.assertIn(p["group"], ("service", "model", "server"))
+            # account = 订阅账号 OAuth 登录（不用 API Key，走本机桥接）
+            self.assertIn(p["group"], ("service", "model", "server", "account"))
             self.assertIsInstance(p["tools"], bool)
             self.assertIsInstance(p["vision"], bool)
         ids = [p["id"] for p in pub]
@@ -149,9 +150,14 @@ class PresetsTest(unittest.TestCase):
         tools_ok = [p for p in models if p["tools"]]
         self.assertGreaterEqual(len(tools_ok), 5)
         ids = {p["id"] for p in models}
-        for must in ("local_qwen3_8b", "local_qwen3_vl_8b", "local_qwen25_7b",
-                     "local_glm4_9b", "local_llama31_8b", "local_r1_distill7b"):
+        for must in ("local_qwen3_8b", "local_qwen3_vl_8b", "local_qwen3_vl_8b_instruct",
+                     "local_qwen25_7b", "local_glm4_9b", "local_llama31_8b",
+                     "local_r1_distill7b", "local_qwen3_vl_4b_instruct",
+                     "local_qwen3_4b_instruct", "local_qwen25_3b", "local_qwen3_0_6b"):
             self.assertIn(must, ids, must)
+        # 所有新增小模型都必须走自动部署，且带显存档标记
+        for p in models:
+            self.assertIn(p["size_class"], ("standard", "small"))
         # 慎选的两个要明确说不适合陪聊 / 工具弱
         by_id = {p["id"]: p for p in models}
         self.assertFalse(by_id["local_r1_distill7b"]["tools"])
@@ -163,7 +169,9 @@ class PresetsTest(unittest.TestCase):
         self.assertIn("qwen3-vl:8b", vl["model"])
         self.assertTrue(vl["pull"].startswith("ollama pull "))
         self.assertIn("0.12.7", vl["note"])
-        self.assertEqual(sum(1 for p in models if p["vision"]), 1)
+        # 6 个视觉档：Qwen3-VL 8B / 8B-Instruct / 4B-Instruct / 2B-Instruct、
+        # Qwen2.5-VL-3B、Gemma 3 4B（官方标 Text+Image，本轮修正）
+        self.assertEqual(sum(1 for p in models if p["vision"]), 6)
 
     def test_local_servers_present(self):
         servers = [p for p in configs.ai_public()
@@ -308,7 +316,7 @@ class NoPatchPluginsTest(unittest.TestCase):
         for k in ('"ai_proxy": data.get("ai_proxy") or ""',
                   "configs.normalize_proxy", "proxy=proxy",
                   'proxy=ai.get("ai_proxy", "")',
-                  '"local_model", "llm_wire"',
+                  '"local_model", "ai_router", "llm_wire"',
                   '"meme_llm": bool(data.get("meme_llm", False))',
                   "meme_llm=meme_llm"):
             self.assertIn(k, src, k)

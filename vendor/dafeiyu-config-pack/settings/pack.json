@@ -112,8 +112,8 @@
     "set_signature": "admin"
   },
   "meme_packs": [
-    {"id": "blue-fat-fish-meme-pack", "default": true, "use": true},
-    {"id": "deepseek-fanart-meme-pack", "default": false, "use": true}
+    {"id": "blue-fat-fish-meme-pack", "default": false, "use": false},
+    {"id": "deepseek-fanart-meme-pack", "default": false, "use": false}
   ],
   "memory": {
     "ollama": {

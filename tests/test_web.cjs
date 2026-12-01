@@ -478,3 +478,104 @@ test('initial key entry preserves the ongoing extraction progress poll', () => {
   vm.runInContext("S.info={platform:'napcat'}; S.mode='install'; S.timers=[123]; shell=()=>{}; pageKeys()",context);
   assert.equal(vm.runInContext('S.timers.length',context),1);
 });
+
+test('opening the status page never implicitly starts services', async () => {
+  const {context, elements} = loadApp();
+  for (const name of ['app','up','down','diagnose','edit-keys','edit-prof','switch-qq','quit','uninstall','fin','stext','sdot','sqr','serr','manual-hint','lmrel','router-hint']) {
+    elements[name] = { hidden:false, textContent:'', className:'', disabled:false, innerHTML:'' };
+  }
+  const calls = [];
+  context.fetch = async url => {
+    calls.push(url);
+    return { json: async () => url === '/api/status'
+      ? { astrbot:false, napcat:false, login:'offline', starting:false, stopped:true,
+          manual_start_required:true, router_status:{enabled:false} }
+      : url === '/api/info' ? { profile:{name:'小Q'} } : { ok:true } };
+  };
+  vm.runInContext('S.info = {}; shell = () => {}', context);
+  await vm.runInContext('pageStatus()', context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!calls.includes('/api/start'), '打开状态页不得调用 /api/start');
+  assert.equal(vm.runInContext('statusView({astrbot:false,napcat:false,stopped:false,starting:false,login:"offline"}, false).canAutoStart', context), false);
+  assert.equal(elements['manual-hint'].hidden, false);
+});
+
+test('clicking 让她上线 is the only path that sends manual=true', async () => {
+  const {context, elements} = loadApp();
+  for (const name of ['app','up','down','diagnose','edit-keys','edit-prof','switch-qq','quit','uninstall','stext','sdot','sqr','serr','manual-hint','lmrel','router-hint']) {
+    elements[name] = { hidden:false, textContent:'', className:'', disabled:false, innerHTML:'' };
+  }
+  const posts = [];
+  context.fetch = async (url, opts) => {
+    if (opts && opts.body) posts.push({url, body: JSON.parse(opts.body)});
+    return { json: async () => url === '/api/status'
+      ? { astrbot:false, napcat:false, login:'offline', starting:false }
+      : url === '/api/info' ? { profile:{name:'小Q'} } : { ok:true } };
+  };
+  vm.runInContext('S.info = {}; shell = () => {}', context);
+  await vm.runInContext('pageStatus()', context);
+  await new Promise(resolve => setImmediate(resolve));
+  await elements.up.onclick();
+  const start = posts.filter(p => p.url === '/api/start');
+  assert.equal(start.length, 1);
+  assert.equal(start[0].body.manual, true);
+});
+
+test('L3 switch defaults off and validates the gateway port', () => {
+  const {context, elements} = loadApp();
+  for (const id of ['go','back','owner_qq','deepseek','siliconflow','app_id','token','memory_enabled','voice_enabled',
+                    'ai_base_url','ai_model','ai_proxy','ai_vision','meme_llm','install_memes','route-list','route-add',
+                    'l3_enable','l3-fields','l3_port','l3_attempts','l3_sticky','m-ai','msg']) {
+    elements[id] = { value:'', checked:false, hidden:false, disabled:false, textContent:'', className:'', innerHTML:'', dataset:{} };
+  }
+  let html = '';
+  context.shell = (step, title, sub, body) => { html = body; };
+  vm.runInContext("S.info={platform:'napcat',smart_quota_router:{enable:false,port:8318,max_upstream_attempts:6,sticky_session:true}}; S.mode='install'; S.timers=[]; pageKeys()", context);
+  assert.match(html, /id="l3_enable"/);
+  assert.doesNotMatch(html, /id="l3_enable"[^>]*checked/);
+  assert.match(html, /id="l3-fields"[^>]*hidden/);
+  assert.match(html, /不会开机自启动/);
+  // 打开开关但端口非法 → 下一步保持禁用
+  elements.ai_base_url.value = 'https://x.example.com/v1';
+  elements.ai_model.value = 'm';
+  elements.ai_proxy.value = '';
+  elements.l3_enable.checked = true;
+  elements.l3_port.value = '80';
+  elements.l3_attempts.value = '6';
+  elements.l3_enable.onchange();
+  assert.equal(elements.go.disabled, true);
+  assert.match(elements['m-ai'].textContent, /1024/);
+  elements.l3_port.value = '9001';
+  elements.l3_port.oninput();
+  assert.equal(elements['l3-fields'].hidden, false);
+});
+
+test('local model presets are split into 12GB and 8GB groups', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../app/web/app.js'), 'utf8');
+  assert.match(src, /本地小模型 · 7–9B（12GB 显存，推荐）/);
+  assert.match(src, /本地超小模型 · ≤4B（8GB 显存也能跑）/);
+  assert.match(src, /p\.size_class === "small"/);
+  assert.doesNotMatch(src, /本地小模型 · 7B 左右（推荐）/);
+  // 帮助里要明说为什么不收 14B / 27B / 30B / 32B
+  assert.match(src, /14B \/ 27B \/ 30B \/ 32B/);
+  assert.match(src, /8GB 显存也能跑/);
+  // 两个 8B 看图选项是不同权重，不能混成一个
+  assert.match(src, /8b-thinking \/ latest/);
+  assert.match(src, /digest 不同/);
+});
+
+test('fallback preset table contains the instruct and small models', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../app/web/app.js'), 'utf8');
+  const seg = src.split('const AI_PRESET_FALLBACK = [')[1].split('];')[0];
+  for (const id of ['local_qwen3_vl_8b_instruct', 'local_qwen3_vl_4b_instruct',
+                    'local_qwen3_vl_2b_instruct', 'local_qwen25vl_3b', 'local_gemma3_4b',
+                    'local_qwen3_4b_instruct', 'local_qwen25_3b', 'local_qwen25_1_5b',
+                    'local_llama32_3b', 'local_phi4mini', 'local_qwen3_1_7b',
+                    'local_qwen3_0_6b']) {
+    assert.match(seg, new RegExp('id:"' + id + '"'), id);
+  }
+  assert.match(seg, /model:"qwen3-vl:8b-instruct"/);
+  assert.equal((seg.match(/size_class:"small"/g) || []).length, 12);
+  // Thinking 版和 Instruct 版都保留
+  assert.match(seg, /model:"qwen3-vl:8b"/);
+});

@@ -89,11 +89,6 @@ def app_home(home: Path | None = None) -> Path:
     return Path(home) if home else Path(os.environ.get("LOCALAPPDATA", Path.home())) / "QQBotAI"
 
 
-def legacy_home(home: Path | None = None) -> Path:
-    """旧版把记录写在 %LOCALAPPDATA%\\DaFeiYu，仅用于 last_install 回退读取。"""
-    return Path(home) if home else Path(os.environ.get("LOCALAPPDATA", Path.home())) / "DaFeiYu"
-
-
 def instance_home(root: Path, home: Path | None = None) -> Path:
     identity = os.path.normcase(str(Path(root).resolve())).encode("utf-8")
     return app_home(home) / "instances" / hashlib.sha256(identity).hexdigest()[:16]
@@ -106,15 +101,17 @@ def remember_install(root: Path, home: Path | None = None) -> None:
 
 
 def last_install(home: Path | None = None) -> str | None:
-    """先读新目录；旧版装在 D:\\DaFeiYu 的记录也认，方便老用户直接换新包。"""
-    for base in (app_home(home), legacy_home(home)):
-        try:
-            value = json.loads((base / "install.json").read_text(encoding="utf-8-sig")).get("root")
-            if isinstance(value, str) and value.strip():
-                return value
-        except (OSError, ValueError, AttributeError):
-            continue
-    return None
+    """读「上次装在哪」的记录（只认新版目录）。
+
+    旧版把记录写在另一个名字的 %LOCALAPPDATA% 子目录里，那里面存的是旧安装
+    目录名。本版不再读它：路径页绝不能回填旧文件夹名，默认始终是 QQBotAI。
+    已有旧实例仍可在路径页手动选原目录继续，数据不受影响。
+    """
+    try:
+        value = json.loads((app_home(home) / "install.json").read_text(encoding="utf-8-sig")).get("root")
+        return value if isinstance(value, str) and value.strip() else None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 class StateCorruptError(ValueError):

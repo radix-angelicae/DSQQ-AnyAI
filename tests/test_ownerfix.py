@@ -169,13 +169,13 @@ class RuleHookTest(unittest.TestCase):
         r = Req()
         self.append(r, False)
         first = r.system_prompt
-        self.assertEqual(first.count("__DAFEIYU_TURN_RULE__"), 1)
+        self.assertEqual(first.count("__QQBOTAI_TURN_RULE__"), 1)
         self.assertIn("本轮是群聊", first)
         self.assertTrue(first.startswith("你是酒狐"))
         self.append(r, False)
         self.assertEqual(r.system_prompt, first)
         self.append(r, True)
-        self.assertEqual(r.system_prompt.count("__DAFEIYU_TURN_RULE__"), 1)
+        self.assertEqual(r.system_prompt.count("__QQBOTAI_TURN_RULE__"), 1)
         self.assertIn("本轮是主人本人的私聊", r.system_prompt)
 
     def test_outbound_llm_scrub(self):
@@ -185,7 +185,7 @@ class RuleHookTest(unittest.TestCase):
             completion_text = "4 + 464 = 468\n\n主人，还有什么可以帮您的吗？"
 
         class Ev:
-            _dafeiyu_owner_turn = False
+            _qqbotai_owner_turn = False
 
         r = Resp()
         asyncio.run(inst.scrub_llm(Ev(), r))
@@ -193,7 +193,7 @@ class RuleHookTest(unittest.TestCase):
         self.assertNotIn("您", r.completion_text)
 
         class EvOwner:
-            _dafeiyu_owner_turn = True
+            _qqbotai_owner_turn = True
 
         r2 = Resp()
         asyncio.run(inst.scrub_llm(EvOwner(), r2))
@@ -207,7 +207,7 @@ class RuleHookTest(unittest.TestCase):
                 self.text = t
 
         class Ev:
-            _dafeiyu_owner_turn = False
+            _qqbotai_owner_turn = False
             chain = [Plain("主人，还需要帮忙吗？")]
 
             def get_result(self):

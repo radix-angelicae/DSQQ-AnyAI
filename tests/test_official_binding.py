@@ -149,6 +149,6 @@ class BindingTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 binding.capture('绑定 ' + code, 'a' * 32, root)
             text = sanitize('received message: private-chat-secret\n' + output.getvalue())
-            self.assertIn('[DaFeiYu binding] result=received', text)
+            self.assertIn('[QQBotAI binding] result=received', text)
             self.assertNotIn('private-chat-secret', text)
             self.assertNotIn(code, text)

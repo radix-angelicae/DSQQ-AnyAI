@@ -42,7 +42,7 @@ class StabilityTests(unittest.TestCase):
             issue = diagnostics.official_error(root)
             self.assertEqual(issue['code'], 'qq_credentials_invalid')
             self.assertIn('AppSecret', issue['message'])
-            log.write_text(error + '=== DA FEI YU PROCESS START ===\nAstrBot started.\n', encoding='utf8')
+            log.write_text(error + '=== QQBOTAI PROCESS START ===\nAstrBot started.\n', encoding='utf8')
             self.assertIsNone(diagnostics.official_error(root))
 
     def test_no_ai_request_without_diagnostic_evidence(self):
@@ -66,9 +66,9 @@ class StabilityTests(unittest.TestCase):
         owner = 'a' * 32
         cfg = {'platform': [{'id': 'dafeiyu', 'type': 'qq_official', 'secret': 'keep-secret'}],
                'platform_settings': {'enable_id_white_list': True,
-                  'id_whitelist': ['other', 'dafeiyu:FriendMessage:DAFEIYU_UNBOUND_OWNER']}, 'admins_id': []}
-        prompt = {'persona_id': 'fish', 'system_prompt': 'owner=DAFEIYU_UNBOUND_OWNER; keep my text'}
-        plugin = {'target': 'dafeiyu:FriendMessage:DAFEIYU_UNBOUND_OWNER', 'custom': 42}
+                  'id_whitelist': ['other', 'dafeiyu:FriendMessage:QQBOTAI_UNBOUND_OWNER']}, 'admins_id': []}
+        prompt = {'persona_id': 'fish', 'system_prompt': 'owner=QQBOTAI_UNBOUND_OWNER; keep my text'}
+        plugin = {'target': 'dafeiyu:FriendMessage:QQBOTAI_UNBOUND_OWNER', 'custom': 42}
         calls = []
         api = mock.Mock()
         api.ok.side_effect = tool.Api.ok
@@ -85,7 +85,7 @@ class StabilityTests(unittest.TestCase):
         self.assertEqual(put['platform'][0]['secret'], 'keep-secret')
         self.assertEqual(put['platform_settings']['id_whitelist'], ['other', 'dafeiyu:FriendMessage:' + owner])
         self.assertEqual(put['admins_id'], [owner])
-        self.assertNotIn('DAFEIYU_UNBOUND_OWNER', str([b for m, p, b in calls if m == 'PUT']))
+        self.assertNotIn('QQBOTAI_UNBOUND_OWNER', str([b for m, p, b in calls if m == 'PUT']))
         self.assertFalse(any('install' in p or 'community' in p for m, p, b in calls))
         self.assertEqual(calls[-1][1], '/config-profiles/default')
 
@@ -101,7 +101,7 @@ class StabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'logs').mkdir()
-            (root / 'logs/astrbot.log').write_text('invalid appid or secret\n[INFO] [DaFeiYu connection] status=ready\n', encoding='utf8')
+            (root / 'logs/astrbot.log').write_text('invalid appid or secret\n[INFO] [QQBotAI connection] status=ready\n', encoding='utf8')
             self.assertIsNone(diagnostics.official_error(root))
 
     def test_authentication_heartbeat_restores_window_after_reload(self):
