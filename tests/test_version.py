@@ -1,4 +1,4 @@
-"""版本号回归：升级到 1.4.1，且以后只改 app/version.py 一处，别再到处写死。"""
+"""版本号回归：升级到 1.4.7，且以后只改 app/version.py 一处，别再到处写死。"""
 import re
 import sys
 import unittest
@@ -17,7 +17,7 @@ def src(rel):
 
 class VersionTest(unittest.TestCase):
     def test_version_bumped_and_semver(self):
-        self.assertEqual(version.APP_VERSION, "1.4.1")
+        self.assertEqual(version.APP_VERSION, "1.4.7")
         self.assertRegex(version.APP_VERSION, r"^\d+\.\d+\.\d+$")
         self.assertEqual(version.EXE_NAME, f"QQBotAI-v{version.APP_VERSION}.exe")
         self.assertEqual(version.BUILD_UA, f"QQBotAI-Build/{version.APP_VERSION}")

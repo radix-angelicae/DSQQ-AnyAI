@@ -5,10 +5,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from ctypes import wintypes
 from pathlib import Path
@@ -17,6 +19,7 @@ from store import State, file_lock, redact
 import account_bridge as bridge
 import local_model
 import safe_logging
+import vision_handoff
 
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -207,6 +210,8 @@ class Layout:
         self.pack = self.root / "pack"
         self.app = self.root / "app"
         self.logs = self.root / "logs"
+        # 自签 HTTPS 网关的证书：只额外信任这一张，不关全局 TLS 校验。
+        self.gateway_ca = self.root / "astrbot" / "certs" / "gateway-ca.pem"
 
 
 def _spawn(name: str, argv: list[str], cwd: Path, env_extra: dict, layout: Layout, state) -> int:
@@ -277,8 +282,13 @@ def logged_process(name: str, argv: list[str], cwd: Path, env_extra: dict, layou
 
 
 def start_astrbot(layout: Layout, state) -> int:
-    return _spawn("astrbot", [str(layout.python), "main.py"], layout.astrbot,
-                  {"ASTRBOT_ROOT": str(layout.astrbot), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    env = {"ASTRBOT_ROOT": str(layout.astrbot), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    # 自签 HTTPS 网关：把抓到的那张证书交给 ssl.create_default_context()，
+    # AstrBot 的 create_proxy_client 会用它 + certifi + 系统根证书库一起校验。
+    # 只在用户勾了开关且证书文件确实存在时加，绝不写成全局 verify=False。
+    if bool(state.data.get("ai_insecure_tls", False)) and layout.gateway_ca.is_file():
+        env["SSL_CERT_FILE"] = str(layout.gateway_ca)
+    return _spawn("astrbot", [str(layout.python), "main.py"], layout.astrbot, env,
                   layout, state)
 
 
@@ -448,6 +458,17 @@ def stop_all(state) -> None:
             _log(state, f"本地模型暂停完成：{res['hint']}")
     except Exception as e:  # 释放失败不该让「暂停」变成失败
         _log(state, f"释放本地模型时出错（不影响暂停）：{type(e).__name__}: {e}")
+    # 带图按需接管：另一套本地视觉权重也要卸载，并只停本项目自己起的 Ollama。
+    # 纯文字聊天时它根本没被加载，这一步只是幂等收尾，用户托盘里的服务不碰。
+    try:
+        vcfg = vision_handoff.config_from_state(state.data)
+        if vcfg.get("enable"):
+            vr = vision_handoff.release(
+                state.root, vcfg, kill=stop_local_model_process,
+                log=lambda m: _log(state, "看图模型：" + m))
+            _log(state, f"看图模型暂停完成：卸载={vr['unloaded']} 停服务={vr['terminated']}")
+    except Exception as e:
+        _log(state, f"释放看图模型时出错（不影响暂停）：{type(e).__name__}: {e}")
     if errors:
         raise (StopPermissionError if permission_denied else RuntimeError)("；".join(errors))
 
@@ -496,18 +517,53 @@ def clear_qq_login(layout: Layout, state) -> None:
             path.unlink(missing_ok=True)
 
 
+def _is_loopback_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1") or host.startswith("127.")
+
+
+def loopback_opener():
+    """回环地址专用 opener：无视系统代理 / HTTP_PROXY，避免本机 dashboard 被代理劫走。"""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+
+def _tcp_ready(url: str, timeout: float = 1.0) -> bool:
+    """端口已经在监听就算服务起来了（用于 HTTP 探测被代理 / 登录页挡住时兜底）。"""
+    if not _is_loopback_url(url):
+        return False
+    u = urllib.parse.urlsplit(url)
+    port = u.port or (443 if u.scheme == "https" else 80)
+    try:
+        with socket.create_connection((u.hostname, port), timeout=timeout):
+            return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def wait_http(url: str, timeout_s: float, opener=urllib.request.urlopen, interval: float = 1.0,
-              alive=None) -> bool:
-    """等到这个地址有 HTTP 响应（哪怕是 4xx）就算服务起来了。"""
+              alive=None, tcp_fallback: bool = False) -> bool:
+    """等到这个地址有 HTTP 响应（哪怕是 4xx）就算服务起来了。
+
+    默认 opener 且目标是回环地址时，自动改成不走代理的 opener：Windows 上
+    开着系统代理 / 构建脚本残留 HTTP_PROXY 时，urllib 会把 127.0.0.1 的
+    dashboard 也发给代理，明明 AstrBot 已经起来却一直探不到，UI 假报启动失败。
+    tcp_fallback=True 时，HTTP 探测失败但回环端口已监听、进程还活着，也判成功。
+    """
+    effective = loopback_opener() if (opener is urllib.request.urlopen
+                                     and _is_loopback_url(url)) else opener
     deadline = time.monotonic() + timeout_s
     while True:
         try:
-            with opener(url, timeout=5):
+            with effective(url, timeout=5):
                 return True
         except urllib.error.HTTPError:
             return True
         except (urllib.error.URLError, OSError):
-            pass
+            if tcp_fallback and _is_loopback_url(url) and _tcp_ready(url):
+                return True
         if (alive is not None and not alive()) or time.monotonic() >= deadline:
             return False
         time.sleep(interval)

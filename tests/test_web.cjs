@@ -579,3 +579,37 @@ test('fallback preset table contains the instruct and small models', () => {
   // Thinking 版和 Instruct 版都保留
   assert.match(seg, /model:"qwen3-vl:8b"/);
 });
+
+test('self-signed TLS switch is wired into all submit paths', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../app/web/app.js'), 'utf8');
+  assert.match(src, /id="ai_insecure_tls"/);
+  assert.match(src, /const insecure0 = !!S\.info\.ai_insecure_tls/);
+  const hits = (src.match(/ai_insecure_tls: aiEl\("ai_insecure_tls"\)/g) || []).length;
+  assert.ok(hits >= 2, `expected >=2 submit paths, got ${hits}`);
+  assert.match(src, /aiEl\("ai_insecure_tls"\)\.onchange/);
+  assert.match(src, /不关闭全局证书校验/);
+  assert.match(src, /报「连不上」怎么查/);
+});
+
+test('stale local model hint is hidden when current AI is not local', () => {
+  const { context } = loadApp();
+  const hidden = vm.runInContext(`
+    S.info = { local_model_active: false,
+      local_model_status: { ok: true, model: 'qwen3-vl:8b-instruct', vision: true } };
+    localModelHint();
+  `, context);
+  assert.equal(hidden, '');
+  const shown = vm.runInContext(`
+    S.info = { local_model_active: true,
+      local_model_status: { ok: true, model: 'qwen3-vl:8b-instruct', vision: true } };
+    localModelHint();
+  `, context);
+  assert.match(shown, /qwen3-vl:8b-instruct/);
+  assert.match(shown, /看图已开启/);
+  const manual = vm.runInContext(`
+    S.info = { local_model_active: true,
+      local_model_status: { manual: true, hint: '需要自己先启动服务' } };
+    localModelHint();
+  `, context);
+  assert.match(manual, /需要自己先启动服务/);
+});

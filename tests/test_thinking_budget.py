@@ -213,3 +213,62 @@ class WiringTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OperatorGatewayConfigTest(unittest.TestCase):
+    """运营商 / 自建 vLLM 推理型接口：探测到 reasoning 后写配置要补预算。
+
+    不靠猜模型名（DeepSeek-V4-Flash 里没有 qwen3 / r1），全靠 check_ai
+    回填的 ai_thinking；这样以后换任何厂商的推理模型都自动适配。
+    """
+    GATEWAY = "https://aigw-gzgy2.cucloud.cn:8443/v1"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.secrets = configs.new_secrets()
+
+    def _write(self, *, model, thinking):
+        configs.write_astrbot_config(
+            self.dir, ports=PORTS, secrets=self.secrets,
+            ai_preset="custom", ai_base_url=self.GATEWAY, ai_model=model,
+            ai_key="sk-x", ai_thinking=thinking, vision=False)
+        return self.dir / "cmd_config.json"
+
+    def _provider(self, path):
+        conf = json.loads(path.read_text(encoding="utf-8"))
+        return next(p for p in conf["provider"] if p["id"] == configs.CHAT_PROVIDER_ID)
+
+    def test_thinking_flag_adds_budget_to_cloud_gateway(self):
+        p = self._provider(self._write(model="DeepSeek-V4-Flash", thinking=True))
+        self.assertEqual(p["custom_extra_body"],
+                         {"max_tokens": configs.LOCAL_THINKING_MAX_TOKENS})
+        self.assertEqual(p["modalities"], [])
+
+    def test_without_flag_cloud_gateway_is_untouched(self):
+        p = self._provider(self._write(model="DeepSeek-V4-Flash", thinking=False))
+        self.assertEqual(p["custom_extra_body"], {})
+
+    def test_instruct_checkpoint_never_gets_budget(self):
+        p = self._provider(self._write(model="qwen3-vl:8b-instruct", thinking=True))
+        self.assertEqual(p["custom_extra_body"], {})
+
+    def test_verify_keeps_budget_and_reports_clean(self):
+        self._write(model="DeepSeek-V4-Flash", thinking=True)
+        fixed, bad = configs.verify_wire_defaults(
+            self.dir, vision=False, ai_thinking=True)
+        self.assertEqual(bad, [])
+        conf = json.loads((self.dir / "cmd_config.json").read_text(encoding="utf-8"))
+        p = next(x for x in conf["provider"] if x["id"] == configs.CHAT_PROVIDER_ID)
+        self.assertGreaterEqual(p["custom_extra_body"].get("max_tokens", 0), 1024)
+
+    def test_base_url_from_curl_is_normalized_before_writing(self):
+        ai = configs.normalize_ai(preset_id="custom",
+                                  base_url=self.GATEWAY + "/chat/completions",
+                                  model="DeepSeek-V4-Flash")
+        self.assertEqual(ai["base_url"], self.GATEWAY)
+        conf = json.loads((self.dir / "cmd_config.json").read_text(encoding="utf-8")) \
+            if (self.dir / "cmd_config.json").exists() else {}
+        self.assertNotIn("/chat/completions/chat/completions",
+                         json.dumps(conf, ensure_ascii=False))

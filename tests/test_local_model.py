@@ -240,7 +240,7 @@ class PullAndVerifyTest(unittest.TestCase):
         ok, msg = local_model.verify_model("http://127.0.0.1:11434/v1", "qwen3:8b",
                                            opener=OkOpener(chat_text=""))
         self.assertFalse(ok)
-        self.assertIn("没返回内容", msg)
+        self.assertIn("正文是空的", msg)
 
     def test_verify_vision_uses_content_array(self):
         op = OkOpener(chat_text="pong")

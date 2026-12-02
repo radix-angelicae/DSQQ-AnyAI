@@ -387,7 +387,8 @@ class InstallerTest(unittest.TestCase):
 
     def test_default_steps_order(self):
         self.assertEqual([s.key for s in installer.default_steps()],
-                         ["extract", "ports", "configs", "local_model", "llm_wire", "astrbot", "napcat",
+                         ["extract", "ports", "configs", "account_bridge", "local_model",
+                          "ai_router", "vision_handoff", "llm_wire", "astrbot", "napcat",
                           "import", "shortcut", "login"])
 
 

@@ -14,11 +14,13 @@ from typing import Callable
 import account_bridge as bridge
 import ai_router
 import ai_routes
+import checks
 import configs
 import import_results
 import personalize
 import services
 import safe_logging
+import vision_handoff
 from store import State, file_lock, redact
 
 BUSY_HINT = "出了点问题，点「检测与修复」或「重试」；分享日志前请检查其中是否包含个人信息"
@@ -317,6 +319,9 @@ def step_configs(ctx: Ctx) -> None:
                                  ai_key=ai_key, ai_routes=routes,
                                  router_mode=router_cfg["enable"],
                                  router_port=router_cfg["port"],
+                                 # check_ai 探测到 reasoning 字段时写入；推理型接口
+                                 # 需要更大的生成预算，否则 QQ 上正文会空。
+                                 ai_thinking=bool(st.data.get("ai_thinking", False)),
                                  ai_preset=st.data.get("ai_preset") or "deepseek",
                                  ai_base_url=opt(st.data.get("ai_base_url")),
                                  ai_model=opt(st.data.get("ai_model")),
@@ -337,6 +342,38 @@ def step_configs(ctx: Ctx) -> None:
     if router_cfg["enable"]:
         ctx.log(f"L3 智能额度路由已开启：本机网关端口 {router_cfg['port']}，"
                 "失败时仍保留 L1 真实上游回退链")
+    # 自签 HTTPS 网关：把对端证书单独导出成 PEM，让 AstrBot 运行时多信任
+    # 这一张（SSL_CERT_FILE），而不是全局关掉 TLS 校验。抓不到不阻塞安装，
+    # 只是明确记一条日志，用户可改用 http:// 或手动装 CA。
+    ca = ctx.layout.gateway_ca
+    if bool(st.data.get("ai_insecure_tls", False)):
+        base = st.data.get("ai_base_url") or ""
+        try:
+            proxy = configs.normalize_proxy(st.data.get("ai_proxy") or "") \
+                if st.data.get("ai_proxy") else ""
+        except ValueError:
+            proxy = ""
+        pem, err = checks.fetch_server_cert_pem(base, proxy=proxy)
+        if pem:
+            try:
+                ca.parent.mkdir(parents=True, exist_ok=True)
+                ca.write_text(pem, encoding="ascii")
+                ctx.log("自签网关证书已导入：" + str(ca) +
+                        "（AstrBot 启动时通过 SSL_CERT_FILE 单独信任，不关闭证书校验）")
+            except OSError as e:
+                ctx.log(f"写入网关证书失败：{e}；可改用 http:// 地址或手动安装 CA")
+        else:
+            if ca.exists():
+                try:
+                    ca.unlink()
+                except OSError:
+                    pass
+            ctx.log("自签网关证书未导入：" + err)
+    elif ca.exists():
+        try:
+            ca.unlink()  # 开关关掉就别再让 AstrBot 信任旧证书
+        except OSError:
+            pass
     st.data["owner_qq"] = keys.get("owner_qq") or st.data.get("owner_qq")
     # 预建 data/logs 并试写，避免 WebUI 导出诊断包时 PermissionError。
     ok, why = configs.ensure_data_writable(ctx.layout.astrbot_data)
@@ -489,7 +526,11 @@ def step_local_model(ctx: Ctx) -> None:
         return
     planned = local_model.plan(preset, ai)
     if planned is None:
-        return                                    # 云端 AI，这一轮什么都不做
+        # 云端 AI：这一轮不部署，也要清掉上次本地模型留下的「已就绪」状态，
+        # 否则状态页会一直挂着早就不用了的模型名。
+        if st.data.pop("local_model_status", None) is not None:
+            st.save()
+        return
     if not planned["auto"]:
         ctx.log("本地模型：" + planned["hint"])
         st.data["local_model_status"] = {"ok": True, "manual": True,
@@ -528,7 +569,12 @@ def step_runtime_local_model(ctx: Ctx) -> None:
     st = ctx.state
     res = local_model.ensure_runtime_ready(st, log=ctx.log)
     if res.get("skipped"):
-        return                                    # 云端 / 其它本机服务，什么都不做
+        # 云端 / 其它本机服务：不启动 Ollama。若预设本身也不是 local，顺手清掉
+        # 上次本地模型留下的状态，避免「用着云端 AI 却提示本地模型已就绪」。
+        if configs.preset(st.data.get("ai_preset") or "deepseek").get("region") != "local":
+            if st.data.pop("local_model_status", None) is not None:
+                st.save()
+        return
     st.data["local_model_status"] = {
         k: res.get(k) for k in ("ok", "model", "vision", "error", "hint", "steps",
                                 "warning", "context_length", "gpu_status", "gpu_ratio")}
@@ -550,6 +596,52 @@ def step_runtime_local_model(ctx: Ctx) -> None:
             pass
 
 
+def step_vision_handoff(ctx: Ctx) -> None:
+    """带图接管开关打开时，预先把本地 VL 权重准备好。
+
+    和主模型部署刻意不同：**不验证应答、不常驻显存**。验证会加载 6.5GB 权重，
+    而这个功能的设计就是「平时零占用、收到图片才加载」。装完立刻卸载权重并
+    停掉本项目自己起的 Ollama，带图请求到达时由网关按需重新拉起。
+    失败不抛 InstallError：云端识图备用（A 兜底）会把带图请求接过去。
+    """
+    import local_model
+    st = ctx.state
+    cfg = vision_handoff.config_from_state(st.data)
+    if not cfg.get("enable"):
+        return
+    p = configs.preset(cfg["local_preset"])
+    base, model = p["base_url"], p["model"]
+    ctx.log(f"准备带图接管用的本地看图模型 {model}（只备好权重，不常驻显存）…")
+    ollama = local_model.find_ollama()
+    if not ollama:
+        ollama = local_model._try_winget(log=ctx.log)
+    if not ollama:
+        ctx.log("没找到 Ollama；带图会先走云端看图备用，装好 Ollama 后点「重试」即可")
+        return
+    ok, msg = local_model.ensure_service(
+        ollama, base, log=ctx.log,
+        on_spawn=lambda pid, exe: vision_handoff.write_pid(ctx.root, pid, exe))
+    if not ok:
+        ctx.log(f"Ollama 没起来（{msg}）；带图会先走云端看图备用")
+        return
+    if local_model.model_present(base, model):
+        ctx.log("权重已在本地，跳过下载")
+    else:
+        ok, msg = local_model.pull_model(ollama, model, log=ctx.log)
+        if not ok:
+            ctx.log(f"权重没拉好（{msg}）；带图会先走云端看图备用，网络好了点「重试」")
+            return
+    # 权重到位即可，不发多模态 ping；立刻把显存和按需服务收干净。
+    try:
+        vision_handoff.release(ctx.root, cfg, log=ctx.log,
+                               kill=services.stop_local_model_process)
+    except Exception as e:
+        ctx.log(f"收尾清理跳过（不影响使用）：{type(e).__name__}")
+    st.data["vision_handoff_status"] = {"ok": True, "model": model}
+    st.save()
+    ctx.log(f"{model} 权重已就绪：平时不占显存，只在收到图片时按需加载，答完自动卸载")
+
+
 def step_llm_wire_check(ctx: Ctx) -> None:
     """启动 AstrBot 之前，读回配置确认「模型能收到 user 正文」的默认值还在。
 
@@ -561,10 +653,12 @@ def step_llm_wire_check(ctx: Ctx) -> None:
     routes = [r for r in (ctx.state.data.get("ai_routes") or []) if isinstance(r, dict)]
     router_cfg = dict(ctx.state.data.get("smart_quota_router") or {})
     router_mode = bool(router_cfg.get("enable"))
-    fixed, bad = configs.verify_wire_defaults(ctx.layout.astrbot_data, vision=vision,
-                                              ai_routes=routes, router_mode=router_mode)
+    fixed, bad = configs.verify_wire_defaults(
+        ctx.layout.astrbot_data, vision=vision, ai_routes=routes,
+        router_mode=router_mode,
+        ai_thinking=bool(ctx.state.data.get("ai_thinking", False)))
     proxy = ctx.state.data.get("ai_proxy") or ""
-    ctx.log("AI 链路自检：纯字符串 user / 无注入 / 分段关闭"
+    ctx.log("AI 链路自检：纯字符串 user / 无注入 / 分段关闭 / QQ 文本模式 + 长答案兜底"
             + (f"，运行时代理 {proxy}" if proxy else "，直连")
             + (f"，回退链 {len(routes)} 条" if routes else "")
             + ("，L3 智能路由" if router_mode else ""))
@@ -580,14 +674,20 @@ def ensure_astrbot(ctx: Ctx) -> None:
     if ctx.state.data.get("platform") == "official":
         import official_binding
         official_binding.install(ctx.root, before_update=lambda: services.stop(ctx.state, 'astrbot', layout=ctx.layout))
-    services.start_astrbot(ctx.layout, ctx.state)
-    if not services.wait_http(_urls(ctx.state)["dashboard"], 300,
-                              alive=lambda: ctx.check_cancelled() or services.is_running(ctx.state.data.get("pids", {}).get("astrbot"))):
+    # 用 start_astrbot 实际返回的 PID 判活，别从可能还没同步的 state.pids 里读：
+    # 旧写法在「进程已起、pids 还是旧值」时 alive() 立刻 False，wait_http 第一次
+    # 失败就误报启动失败，关掉窗口重开却一切正常。
+    astrbot_pid = services.start_astrbot(ctx.layout, ctx.state)
+    if not services.wait_http(
+            _urls(ctx.state)["dashboard"], 300,
+            opener=services.loopback_opener(), tcp_fallback=True,
+            alive=lambda: ctx.check_cancelled() or services.is_running(astrbot_pid)):
         import diagnostics
         report = diagnostics.inspect(ctx.root)
         codes = ", ".join(item["code"] for item in report["items"]) or "未识别"
         ctx.log(f"AstrBot 启动失败：进程退出或服务未就绪；诊断码：{codes}；日志：{ctx.layout.logs / 'astrbot.log'}")
         raise InstallError(f"AstrBot 没有启动成功（诊断码：{codes}）。请点「检测与修复」。")
+    ctx.log(f"AstrBot 后台已就绪（PID={astrbot_pid}）")
 
 
 def wait_official(ctx: Ctx, timeout=90) -> None:
@@ -612,9 +712,11 @@ def ensure_napcat(ctx: Ctx) -> None:
     ctx.check_cancelled()
     if ctx.state.data.get("platform") == "official":
         return
-    services.start_napcat(ctx.layout, ctx.state, ctx.state.data.get("qq"))
-    if not services.wait_http(_urls(ctx.state)["napcat"], 120,
-                              alive=lambda: ctx.check_cancelled() or services.is_running(ctx.state.data.get("pids", {}).get("napcat"))):
+    napcat_pid = services.start_napcat(ctx.layout, ctx.state, ctx.state.data.get("qq"))
+    if not services.wait_http(
+            _urls(ctx.state)["napcat"], 120,
+            opener=services.loopback_opener(), tcp_fallback=True,
+            alive=lambda: ctx.check_cancelled() or services.is_running(napcat_pid)):
         ctx.log(f"NapCat 启动失败：进程退出或服务未就绪；日志：{ctx.layout.logs / 'napcat.log'}")
         raise InstallError("NapCat 没有启动成功，请点「检测与修复」并查看 NapCat 日志。")
 
@@ -751,6 +853,7 @@ def default_steps() -> list[Step]:
         Step("account_bridge", "准备账号登录桥接（选了才执行）", step_account_bridge),
         Step("local_model", "自动下载并部署本地模型", step_local_model),
         Step("ai_router", "准备智能额度路由（开关打开才执行）", step_ai_router),
+        Step("vision_handoff", "备好带图接管的本地看图模型（开关打开才执行）", step_vision_handoff),
         Step("llm_wire", "确认 AI 能收到消息（不装补丁插件）", step_llm_wire_check),
         Step("astrbot", "启动 AstrBot（她的大脑）", ensure_astrbot),
         Step("napcat", "启动 NapCat（登 QQ 用）", ensure_napcat),

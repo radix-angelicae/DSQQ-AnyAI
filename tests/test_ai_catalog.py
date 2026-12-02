@@ -3,8 +3,9 @@
 重点锁死三件最容易回退的事：
 1. 四类免费口径（permanent / grant / trial / expired）不能混为一谈；
 2. 清单点名的失效项必须从推荐里降级，且给出替代建议；
-3. 之前给用户的两条错误说法（GitHub Models 还有试用层、Mistral 已不含 API）
-   必须被更正。
+3. 之前给用户的错误说法（GitHub Models 还有试用层）必须被更正；
+   Mistral 免费 API 的可用性按每次复核结论锁定：11-30 判「仍在」，
+   12-02 三次复核据 12-01 多来源证据改判「不含 API 用量、禁用」。
 """
 import sys
 import unittest
@@ -63,7 +64,7 @@ class CatalogShapeTest(unittest.TestCase):
                           "verified", "note", "group", "pull", "vram"):
                     self.assertIn(k, p, (p["id"], k))
                 self.assertIn(p["tier"], catalog.TIERS, p["id"])
-                self.assertEqual(p["verified"], "2026-11-30")
+                self.assertEqual(p["verified"], catalog.VERIFIED)
                 self.assertIsInstance(p["vision"], bool)
                 self.assertIsInstance(p["tools"], bool)
                 self.assertIsInstance(p["disabled"], bool)
@@ -86,7 +87,10 @@ class CatalogShapeTest(unittest.TestCase):
             with self.subTest(pid=p["id"]):
                 self.assertTrue(p["disabled"])
                 self.assertTrue(p["alt"])
-                self.assertEqual(p["free"], "")
+                # 失效项通常 free 留空；三次复核后 Mistral 用 free 写明「现在不含什么」，
+                # 这比留空更有用，只要带明确否定词即可。
+                self.assertTrue(p["free"] == "" or "不含" in p["free"] or "不再含" in p["free"],
+                                p["id"])
         ids = {p["id"] for p in expired}
         for must in ("github_models", "meta_llama", "glm45_flash", "groq_llama"):
             self.assertIn(must, ids, must)
@@ -150,13 +154,17 @@ class OfficialFactsTest(unittest.TestCase):
         self.assertIn("262K", vl["context"])
         self.assertEqual(self.by_id["groq_llama"]["tier"], "expired")
 
-    def test_gemini_only_hydrogen_is_free(self):
+    def test_gemini_free_tier_is_not_only_hydrogen(self):
+        """三次复核：Hydrogen 不是唯一免费型号，但 Carbon/Argon/Neon 仍排除。"""
         g = self.by_id["gemini"]
         self.assertEqual(g["model"], "gemini-4-hydrogen")
         self.assertEqual(g["tier"], "permanent")
         self.assertIn("1M", g["context"])
         self.assertTrue(g["vision"] and g["tools"])
-        self.assertIn("唯一", g["label"] + g["caveat"])
+        self.assertNotIn("唯一免费层", g["label"])
+        self.assertIn("15 个", g["caveat"])
+        self.assertIn("Carbon / Argon / Neon", g["caveat"])
+        self.assertIn("gemini-2.5-flash", g["caveat"] + g["alt"])
         self.assertIn("用于改进", g["caveat"])
 
     def test_github_models_is_expired_not_trial(self):
@@ -168,13 +176,15 @@ class OfficialFactsTest(unittest.TestCase):
         self.assertIn("已作废", g["caveat"])  # 明确告诉用户旧说法不再成立
         self.assertNotIn("试用层", g["caveat"])
 
-    def test_mistral_free_mode_still_exists(self):
-        """更正旧说法：Free mode 仍在，只是不再公布额度数字。"""
+    def test_mistral_free_api_is_disabled(self):
+        """三次复核推翻 11-30 结论：12-01 起免费档不含免费月度 API 用量。"""
         m = self.by_id["mistral"]
-        self.assertEqual(m["tier"], "permanent")
-        self.assertIn("Free mode", m["free"])
-        self.assertIn("不公布数字", m["caveat"])
-        self.assertIn("2026-10-07", m["caveat"])
+        self.assertEqual(m["tier"], "expired")
+        self.assertTrue(m["disabled"])
+        self.assertIn("不含任何免费月度 API 用量", m["free"] + m["caveat"])
+        self.assertIn("2026-12-01", m["caveat"])
+        self.assertIn("未取得 Mistral 官方一手佐证", m["caveat"])
+        self.assertTrue(m["alt"])
 
     def test_cerebras_is_card_required_trial(self):
         c = self.by_id["cerebras"]
@@ -208,10 +218,12 @@ class OfficialFactsTest(unittest.TestCase):
         self.assertIn("Function Call", s["caveat"])
 
     def test_overseas_permanent_free_are_all_present(self):
+        # 2026-12-01 起 Mistral 免费档不含 API 用量，已移出①类长期免费层。
         for pid in ("groq", "groq_qwen_vl", "groq_gptoss20b", "gemini",
-                    "openrouter", "cloudflare", "nvidia_nim", "mistral", "sambanova"):
+                    "openrouter", "cloudflare", "nvidia_nim", "sambanova"):
             self.assertEqual(self.by_id[pid]["region"], "overseas", pid)
             self.assertEqual(self.by_id[pid]["tier"], "permanent", pid)
+        self.assertNotEqual(self.by_id["mistral"]["tier"], "permanent")
         nim = self.by_id["nvidia_nim"]
         self.assertIn("prototype only", nim["caveat"])
 
@@ -224,8 +236,9 @@ class OfficialFactsTest(unittest.TestCase):
         self.assertGreaterEqual(len(combo), 5)
 
     def test_avoid_and_grant_lists(self):
-        self.assertEqual(len(catalog.AVOID_LIST), 13)
-        self.assertEqual(len(catalog.GRANT_LIST), 20)
+        # 三次复核补了 11 月底集中到期项与公测免费入口，用下限避免每次增补都要改数字。
+        self.assertGreaterEqual(len(catalog.AVOID_LIST), 18)
+        self.assertGreaterEqual(len(catalog.GRANT_LIST), 23)
         self.assertIn("GitHub Models", [x[0] for x in catalog.AVOID_LIST])
         self.assertIn("Cerebras 常驻免费层", [x[0] for x in catalog.AVOID_LIST])
 
@@ -275,6 +288,86 @@ class Recheck20261130Test(unittest.TestCase):
         self.assertIn("官方一手佐证", self.by_id["mistral"]["caveat"])
         self.assertIn("口径冲突", self.by_id["openai"]["caveat"])
         self.assertIn("待核实", self.by_id["zhipu"]["caveat"])
+
+
+class Recheck20261202Test(unittest.TestCase):
+    """2026-12-02 三次复核：起因是用户实测智谱两个免费模型连续 429。
+
+    核心结论是「仍免费、429 是限流不是下线」，禁止把这两款误标成失效；
+    同时锁住 Mistral / Gemini / Spark Lite / 千帆 四处被证伪的旧文案。
+    """
+
+    def setUp(self):
+        self.by_id = {p["id"]: p for p in configs.AI_PRESETS}
+        self.js = (ROOT / "app" / "web" / "app.js").read_text(encoding="utf-8")
+
+    def test_zhipu_free_models_are_still_available(self):
+        for pid in ("zhipu", "zhipu_vl"):
+            p = self.by_id[pid]
+            self.assertEqual(p["tier"], "permanent", pid)
+            self.assertFalse(p["disabled"], pid)
+            self.assertIn("未下线", p["caveat"], pid)
+        z = self.by_id["zhipu"]
+        for code in ("1302", "1305", "1308", "1310", "1113"):
+            self.assertIn(code, z["caveat"], code)
+        self.assertIn("Retry-After", z["caveat"])
+        self.assertIn("GLM-4-Flash-250414 确认仍在列", z["caveat"])
+        self.assertIn("2026-12-01", z["caveat"])
+        vl = self.by_id["zhipu_vl"]
+        self.assertIn("1305", vl["caveat"])
+        self.assertIn("云端 A 兜底", vl["caveat"])
+        self.assertIn("Groq qwen3.8-27b", vl["caveat"])
+
+    def test_groq_vision_is_marked_preview(self):
+        vl = self.by_id["groq_qwen_vl"]
+        self.assertIn("preview", vl["caveat"])
+        self.assertIn("可能短期下线", vl["caveat"])
+
+    def test_mistral_is_disabled_and_help_says_so(self):
+        self.assertEqual(self.by_id["mistral"]["tier"], "expired")
+        self.assertTrue(self.by_id["mistral"]["disabled"])
+        self.assertIn("免费档不再含任何免费月度 API 用量", self.js)
+        self.assertNotIn("Mistral Free mode</b>：默认档、免绑卡，仍可用", self.js)
+
+    def test_gemini_help_no_longer_claims_only_hydrogen(self):
+        self.assertNotIn("Gemini 4 系列<b>唯一</b>有免费层的型号", self.js)
+        self.assertIn("15 个免费模型", self.js)
+        self.assertIn("Carbon / Argon / Neon 仍明确不在免费层", self.js)
+
+    def test_spark_lite_free_pack_has_expiry(self):
+        s = self.by_id["spark_lite"]
+        self.assertIn("200 万 Token", s["free"])
+        self.assertIn("1 年", s["free"] + s["caveat"])
+        self.assertIn("不等于无限量", s["caveat"])
+
+    def test_qianfan_retirement_is_narrowed(self):
+        q = self.by_id["qianfan_free"]
+        self.assertIn("不含 ERNIE-Speed / Lite", q["caveat"])
+        self.assertIn("不限总量", q["caveat"])
+        self.assertIn("QPS", q["caveat"])
+
+    def test_late_november_expiries_are_listed(self):
+        names = [x[0] for x in catalog.AVOID_LIST]
+        for must in ("Fireworks Muse Glimmer 30B SFT 免费微调",
+                     "智谱 AutoClaw 第四周 1 亿 Token",
+                     "Gemini 4 Carbon 首发优惠价"):
+            self.assertIn(must, names, must)
+        grants = [x[0] for x in catalog.GRANT_LIST]
+        for must in ("商汤 SenseNova Token Plan", "中国电信天翼 AI 星辰"):
+            self.assertIn(must, grants, must)
+
+    def test_github_models_official_retirement_is_documented(self):
+        row = [x for x in catalog.AVOID_LIST if x[0] == "GitHub Models"][0]
+        self.assertIn("GitHub 官方文档已确认", row[2])
+
+    def test_help_has_third_recheck_summary(self):
+        self.assertIn("2026-12-02 三次复核要点", self.js)
+        self.assertIn("《免费AI清单三次复核说明.md》", self.js)
+        self.assertIn("限流不承诺，429 不等于「免费没了」", self.js)
+
+    def test_catalog_verified_date_is_current(self):
+        self.assertEqual(catalog.VERIFIED, "2026-12-02")
+        self.assertIn("2026-12-02", catalog.MODEL_NOTE)
 
 
 class PublicApiTest(unittest.TestCase):
@@ -384,9 +477,9 @@ class FrontendCatalogTest(unittest.TestCase):
                        "GLM-4.7-Flash", "GLM-4.6V-Flash", "ERNIE-Speed",
                        "Spark Lite", "LongCat", "NVIDIA NIM", "Nemotron",
                        "GitHub Models", "Meta Llama API", "2026-07-30",
-                       "2026-08-16", "2026-10-07", "2026-11-30",
+                       "2026-08-16", "2026-11-30", "2026-12-01", "2026-12-02",
                        "Used to improve our products", "402", "429",
-                       "prototype only", "按组织共享"):
+                       "1305", "Retry-After", "prototype only", "按组织共享"):
             self.assertIn(needle, self.js, needle)
 
     def test_stale_claims_are_gone(self):

@@ -254,7 +254,10 @@ class CheckAiProxyTest(unittest.TestCase):
         ok, msg = checks.check_ai(base_url="https://x.example/v1", model="m", key="k",
                                   opener=opener)
         self.assertFalse(ok)
-        self.assertIn("没返回内容", msg)
+        self.assertIn("正文是空的", msg)
+        # 旧文案把「额度用完 / 换个模型名」当万能解释，已按实测分诊撤掉
+        self.assertNotIn("免费额度已用完", msg)
+        self.assertNotIn("换个模型名", msg)
 
     def test_normal_reply_passes(self):
         class Resp:
@@ -327,3 +330,75 @@ class NoPatchPluginsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThinkingGatewayWiringTest(unittest.TestCase):
+    """server / installer 在 Linux 沙盒里导不进来（Win32 专有），用源码断言锁住接线。
+
+    真机侧靠 README / 更新说明里的验收步骤覆盖；这里保证以后重构不会
+    悄悄把「探测 → state → 写配置」这条链拆掉。
+    """
+    def _src(self, rel):
+        return (ROOT / rel).read_text(encoding="utf-8")
+
+    def test_probe_to_config_chain_is_wired(self):
+        checks_src = self._src("app/checks.py")
+        cfg_src = self._src("app/configs.py")
+        srv_src = self._src("app/server.py")
+        ins_src = self._src("app/installer.py")
+        self.assertIn("PROBE_MAX_TOKENS", checks_src)
+        self.assertIn("def normalize_base_url", checks_src)
+        self.assertIn("CERTIFICATE_VERIFY_FAILED", checks_src)
+        self.assertIn("meta: dict | None = None", checks_src)
+        self.assertIn("thinking=bool(ai_thinking)", cfg_src)
+        self.assertIn("ai_thinking: bool = False", cfg_src)
+        self.assertIn("thinking: bool = False", cfg_src)
+        self.assertIn("def _remember_thinking", srv_src)
+        self.assertIn('accepts_meta = "meta" in inspect.signature', srv_src)
+        self.assertIn('self.state.data["ai_thinking"]', srv_src)
+        self.assertIn("ai_thinking=bool(st.data.get", ins_src)
+        self.assertIn("ai_thinking=bool(ctx.state.data.get", ins_src)
+
+    def test_help_mentions_operator_gateway(self):
+        js = self._src("app/web/app.js")
+        self.assertIn("运营商 / 自建网关", js)
+        self.assertIn("curl -k", js)
+
+
+class InsecureTlsWiringTest(unittest.TestCase):
+    """server / services / installer 在 Linux 导不进来，用源码断言锁住接线。
+
+    重点：向导放行之后 AstrBot 运行时也必须信任那张证书，否则会出现
+    「检查饭票过了、QQ 还是连不上」的半吊子修复。
+    """
+    def _src(self, rel):
+        return (ROOT / rel).read_text(encoding="utf-8")
+
+    def test_probe_to_runtime_chain(self):
+        checks_src = self._src("app/checks.py")
+        srv = self._src("app/server.py")
+        ins = self._src("app/installer.py")
+        svc = self._src("app/services.py")
+        js = self._src("app/web/app.js")
+        self.assertIn("def _network_error_message", checks_src)
+        self.assertIn("底层原因", checks_src)
+        self.assertIn("def fetch_server_cert_pem", checks_src)
+        self.assertIn("insecure_tls: bool = False", checks_src)
+        self.assertIn('"ai_insecure_tls": bool(data.get', srv)
+        self.assertIn('kw["insecure_tls"] = insecure_tls', srv)
+        self.assertIn("ai_insecure_tls=insecure_tls", srv)
+        self.assertIn("fetch_server_cert_pem(base, proxy=proxy)", ins)
+        self.assertIn("ca.write_text(pem, encoding=\"ascii\")", ins)
+        self.assertIn("gateway_ca = self.root", svc)
+        self.assertIn('env["SSL_CERT_FILE"] = str(layout.gateway_ca)', svc)
+        self.assertIn("ai_insecure_tls", js)
+        self.assertIn('id="ai_insecure_tls"', js)
+        # 不能写成全局关校验
+        self.assertNotIn("ssl._create_default_https_context", checks_src)
+
+    def test_help_no_longer_says_we_never_skip_verification(self):
+        js = self._src("app/web/app.js")
+        self.assertNotIn("本包不会像", js)
+        self.assertIn("不关闭全局校验", js)
+        self.assertIn("不关闭全局证书校验", js)
+        self.assertIn("报「连不上」怎么查", js)

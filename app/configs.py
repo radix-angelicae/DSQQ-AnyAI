@@ -10,7 +10,7 @@ import secrets
 import string
 from pathlib import Path
 
-from checks import free_port
+from checks import free_port, normalize_base_url
 from fileio import atomic_write_text
 
 DASHBOARD_USER = "dafeiyu"
@@ -25,10 +25,63 @@ def is_unbound_owner(value) -> bool:
     return not value or str(value).endswith("_UNBOUND_OWNER")
 
 # 这些是内部稳定 ID（沿用旧版值，保证老安装的 cmd_config.json 能被原地升级），
-# 不代表绑定的服务商；实际走哪家由 ai_* 参数决定。
+# 不代表绑定的服务商；实际走哪家由 ai_* 参数决定。AstrBot 后台「模型提供商」
+# 下拉里显示的就是这个 ID，所以即使填的是运营商网关 / NIM / 本地模型，
+# 后台仍会显示 deepseek/deepseek-flash —— 这是热更新兼容用的标识，不是实际模型名。
 SOURCE_ID = "deepseek_source"
 CHAT_MODEL = "deepseek-flash"
 CHAT_PROVIDER_ID = f"deepseek/{CHAT_MODEL}"
+
+# QQ 官方机器人发送侧修复（v1.4.7）：AstrBot 默认 use_markdown=True（msg_type=2）。
+# 模型把数学题答案写成 ```markdown 代码块 + 大量 LaTeX 时，QQ 平台会以
+# 「无效的 markdown 内容」/「消息过长或异常」拒收；AstrBot 的 markdown fallback
+# 只认「不允许发送原生 markdown」这一种错误，其余 ServerError 直接抛，
+# respond.stage 又把发送异常吞掉打日志 —— QQ 上表现为「完全没回复」，而 WebUI
+# 聊天测试不走平台适配器，同一条答案正常显示。关掉 markdown 走纯文本 content。
+QQ_OFFICIAL_USE_MARKDOWN = False
+# 超长纯文本兜底：AstrBot 原生 t2i 会把超过阈值的回复渲染成图片（富媒体 msg_type=7），
+# 绕开文本 content 的长度上限；remote 渲染失败会自动回退本地 PIL。
+# 只在 cmd_config.json 缺这些键时补 —— 用户后台显式关掉 t2i 后不会被强行打开。
+QQ_T2I_DEFAULTS = {"t2i": True, "t2i_word_threshold": 800,
+                   "t2i_strategy": "remote", "t2i_active_template": "base"}
+
+
+def _ensure_qq_delivery(conf: dict) -> list[str]:
+    """修回 QQ 官方适配器的发送模式，并补齐长答案转图片兜底。
+
+    返回被修过的字段名。分段回复保持关闭（历史修复），这里只碰发送侧。
+    """
+    fixed: list[str] = []
+    adapters = conf.get("platform", []) or []
+    if not isinstance(adapters, list):
+        return fixed
+    for ad in adapters:
+        if not isinstance(ad, dict) or ad.get("id") != PLATFORM_ID:
+            continue
+        if not str(ad.get("type") or "").startswith("qq_official"):
+            continue
+        if ad.get("use_markdown") is not QQ_OFFICIAL_USE_MARKDOWN:
+            ad["use_markdown"] = QQ_OFFICIAL_USE_MARKDOWN
+            fixed.append(f"platform.{ad.get('type')}.use_markdown")
+    for key, val in QQ_T2I_DEFAULTS.items():
+        if key not in conf:
+            conf[key] = val
+            fixed.append(key)
+    return fixed
+
+
+def _qq_delivery_bad(conf: dict) -> list[str]:
+    """复核用：只检查必须硬修的 use_markdown；t2i 是软兜底，用户可关。"""
+    bad: list[str] = []
+    adapters = conf.get("platform", []) or []
+    if not isinstance(adapters, list):
+        return bad
+    for ad in adapters:
+        if (isinstance(ad, dict) and ad.get("id") == PLATFORM_ID
+                and str(ad.get("type") or "").startswith("qq_official")
+                and ad.get("use_markdown") is not QQ_OFFICIAL_USE_MARKDOWN):
+            bad.append(f"platform.{ad.get('type')}.use_markdown")
+    return bad
 
 # 向导下拉用的服务商预设。type/provider 取 AstrBot 4.29.3 内置模板里的合法值。
 # protocol 只影响「安装前的连通性检查」该怎么发请求，不写进 AstrBot 配置。
@@ -385,17 +438,25 @@ NON_THINKING_MARKERS = ("-instruct",)
 LOCAL_THINKING_MAX_TOKENS = 2048
 
 
-def custom_extra_body_for(model: str, base_url: str = "") -> dict:
-    """只给本机 thinking 模型加 max_tokens；其余保持空。
+def custom_extra_body_for(model: str, base_url: str = "",
+                          *, thinking: bool = False) -> dict:
+    """给「思考型」模型补 max_tokens；其余保持空。
 
-    云端 / DeepSeek / 不带思考的模型 / -instruct 版一律不动，避免塞入不支持
-    的字段；用户在后台自己调过的 max_tokens 会被 verify_wire_defaults 尊重。
+    两类来源：
+      1) 本机 qwen3 / r1 系按名字识别（Ollama 把思考放在 message.reasoning，
+         预算不够会 content='' + finish_reason=length）；
+      2) thinking=True 由 check_ai 探测回填——响应里出现 reasoning 字段就
+         记下来，不靠猜模型名。运营商网关 / 自建 vLLM 的推理模型走这条，
+         例如 DeepSeek-V4-Flash 这类名字里完全没有 qwen3/r1 的。
+    -instruct 是独立权重、本来不写思维链，一律排除；
+    用户在后台自己调过的 max_tokens 会被 verify_wire_defaults 尊重。
     """
     m = str(model or "").lower()
     local = str(base_url or "").lower().startswith(
         ("http://127.0.0.1", "http://localhost", "http://[::1]"))
-    if (local and any(k in m for k in THINKING_MODEL_MARKERS)
-            and not any(k in m for k in NON_THINKING_MARKERS)):
+    if any(k in m for k in NON_THINKING_MARKERS):
+        return {}
+    if thinking or (local and any(k in m for k in THINKING_MODEL_MARKERS)):
         return {"max_tokens": LOCAL_THINKING_MAX_TOKENS}
     return {}
 
@@ -493,7 +554,9 @@ def normalize_ai(*, preset_id="deepseek", base_url=None, model=None, provider=No
                  ai_type=None, protocol=None) -> dict:
     """白名单校验后返回写进 AstrBot 的 AI 参数，防止坏值把后台配置写坏。"""
     p = preset(preset_id)
-    base = str(base_url if base_url is not None else p["base_url"]).strip().rstrip("/")
+    # 用户常把 curl 里的完整地址（…/v1/chat/completions）直接粘进来；
+    # AstrBot 的 api_base + check_ai 都会自己再拼 /chat/completions，必须截掉。
+    base = normalize_base_url(str(base_url if base_url is not None else p["base_url"]))
     mdl = str(model if model is not None else p["model"]).strip()
     prov = str(provider or p["provider"]).strip()
     typ = str(ai_type or p["type"]).strip()
@@ -602,7 +665,8 @@ def _make_provider(c: dict, sid: str, pid: str) -> dict:
     # 每条路由各算各的，不能把主模型的「看图 / thinking 补 max_tokens」复制过去。
     return {"id": pid, "provider_source_id": sid, "model": c["model"],
             "modalities": _modalities_for(c["model"], vision=bool(c.get("vision", False))),
-            "custom_extra_body": custom_extra_body_for(c["model"], c["base_url"]),
+            "custom_extra_body": custom_extra_body_for(
+                c["model"], c["base_url"], thinking=bool(c.get("thinking", False))),
             "enable": True}
 
 
@@ -667,7 +731,8 @@ def write_astrbot_config(data_dir: Path, *, ports: dict, secrets: dict,
                          platform: str = "napcat", official_appid: str = "", official_secret: str = "",
                          owner_openid: str = "", ai_routes: list[dict] | None = None,
                          router_mode: bool = False,
-                         router_port: int = DEFAULT_ROUTER_PORT) -> None:
+                         router_port: int = DEFAULT_ROUTER_PORT,
+                         ai_thinking: bool = False) -> None:
     """写 AstrBot 配置。deepseek_key 是旧版调用签名，保留兼容（等价于 ai_key + DeepSeek 预设）。
 
     【默认解决「模型收不到 user 信息」】不装任何补丁插件，全部在配置源头写死：
@@ -696,6 +761,10 @@ def write_astrbot_config(data_dir: Path, *, ports: dict, secrets: dict,
         "password_storage_upgraded": True, "password_change_required": False,
         "jwt_secret": secrets["jwt_secret"], "host": "127.0.0.1", "port": ports["dashboard"],
     })
+    # 长答案兜底：只在键缺失时补，用户在后台显式关掉 t2i 不会被覆盖。
+    # 超过 800 字的纯文本回复由 AstrBot 渲染成图片，避开 QQ 文本 content 长度上限。
+    for _k, _v in QQ_T2I_DEFAULTS.items():
+        conf.setdefault(_k, _v)
     # 向导每次重跑 step_configs 都会重写这份配置；这几个开关必须在这里写死，
     # 否则 AstrBot 默认值（分段回复 true / 引用 / 空 @ 兜底）会把已修好的状态覆盖回去。
     ps = conf.setdefault("platform_settings", {})
@@ -707,7 +776,10 @@ def write_astrbot_config(data_dir: Path, *, ports: dict, secrets: dict,
     ps["reply_with_mention"] = False
     if platform == "official":
         adapter = {"id": PLATFORM_ID, "type": "qq_official", "enable": True, "appid": official_appid,
-                   "secret": official_secret, "enable_group_c2c": True, "enable_guild_direct_message": False}
+                   "secret": official_secret, "enable_group_c2c": True, "enable_guild_direct_message": False,
+                   # 见 QQ_OFFICIAL_USE_MARKDOWN：代码块 / LaTeX / 长答案走 markdown 会被平台拒收，
+                   # 表现为「QQ 上完全没回复」；纯文本 content 更稳。
+                   "use_markdown": QQ_OFFICIAL_USE_MARKDOWN}
         owner_openid = owner_openid or UNBOUND_OWNER
         ps["enable_id_white_list"] = True
         whitelist = ps.setdefault("id_whitelist", [])
@@ -731,7 +803,10 @@ def write_astrbot_config(data_dir: Path, *, ports: dict, secrets: dict,
     # ai_routes 缺省时下面这段与旧版逐字节等价（1 source + 1 provider + 无 fallback）。
     primary = {"base_url": ai["base_url"], "model": ai["model"],
                "provider": ai["provider"], "type": ai["type"], "protocol": ai["protocol"],
-               "proxy": proxy, "vision": vision, "key": ai_key, "id": ""}
+               "proxy": proxy, "vision": vision, "key": ai_key, "id": "",
+               # check_ai 探测到响应带 reasoning 字段时写进 state：给推理型
+               # 接口补生成预算，避免 QQ 上「向导过了但空回复」。
+               "thinking": bool(ai_thinking)}
     routes = []
     for raw in (ai_routes or []):
         r = dict(raw)
@@ -847,7 +922,8 @@ def _expected_fallback_ids(routes: list[dict], router_mode: bool = False) -> lis
 
 def verify_wire_defaults(data_dir: Path, *, vision: bool = False,
                          ai_routes: list[dict] | None = None,
-                         router_mode: bool = False) -> tuple[list[str], list[str]]:
+                         router_mode: bool = False,
+                         ai_thinking: bool = False) -> tuple[list[str], list[str]]:
     """读回配置，把「模型收不到 user 信息」相关的默认值修回去。
 
     返回 (修正过的字段列表, 仍不一致的字段列表)。不改 model / api_base / key / proxy。
@@ -863,6 +939,9 @@ def verify_wire_defaults(data_dir: Path, *, vision: bool = False,
     routes = list(ai_routes or [])
     want_modal = _expected_route_modalities(vision, routes, router_mode)
     fixed, bad = [], []
+    # v1.4.7：AstrBot 启动会把缺的顶层键用默认值（use_markdown=True / t2i=False）
+    # 合并回来，启动前再修一次，否则长答案又会被 QQ 静默吞掉。
+    fixed.extend(_ensure_qq_delivery(conf))
     wanted = dict(WIRE_DEFAULTS)
     wanted["agent_runner.config.model.provider_id"] = ROUTER_PROVIDER_ID if router_mode else CHAT_PROVIDER_ID
     for dotted, val in wanted.items():
@@ -892,8 +971,9 @@ def verify_wire_defaults(data_dir: Path, *, vision: bool = False,
             fixed.append("provider.custom_extra_body.thinking")
         src = next((s for s in conf.get("provider_sources", []) or []
                     if isinstance(s, dict) and s.get("id") == p.get("provider_source_id")), {})
-        want_extra = custom_extra_body_for(str(p.get("model") or ""),
-                                          str(src.get("api_base") or ""))
+        want_extra = custom_extra_body_for(
+            str(p.get("model") or ""), str(src.get("api_base") or ""),
+            thinking=bool(ai_thinking) if p.get("id") == CHAT_PROVIDER_ID else False)
         # 用户自己在后台调大过就尊重；只有缺或太小时补到够写完思考 + 正文。
         if want_extra and (not isinstance(extra.get("max_tokens"), int)
                            or extra["max_tokens"] < 1024):
@@ -905,6 +985,7 @@ def verify_wire_defaults(data_dir: Path, *, vision: bool = False,
         _write(path, conf)
     # 复核
     conf2 = _read(path)
+    bad.extend(_qq_delivery_bad(conf2))
     for dotted, val in wanted.items():
         if _get_path(conf2, dotted) != val:
             bad.append(dotted)
@@ -920,8 +1001,9 @@ def verify_wire_defaults(data_dir: Path, *, vision: bool = False,
                 bad.append("provider.modalities")
             src2 = next((s for s in conf2.get("provider_sources", []) or []
                          if isinstance(s, dict) and s.get("id") == p.get("provider_source_id")), {})
-            need = custom_extra_body_for(str(p.get("model") or ""),
-                                         str(src2.get("api_base") or ""))
+            need = custom_extra_body_for(
+                str(p.get("model") or ""), str(src2.get("api_base") or ""),
+                thinking=bool(ai_thinking) if p.get("id") == CHAT_PROVIDER_ID else False)
             got = p.get("custom_extra_body") or {}
             if need and (not isinstance(got, dict) or got.get("max_tokens", 0) < 1024):
                 bad.append("provider.custom_extra_body.max_tokens")

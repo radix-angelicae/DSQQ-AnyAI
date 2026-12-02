@@ -90,8 +90,14 @@ def capable(route: dict, cap: dict) -> bool:
 
 def select(candidates: list[dict], body: dict, ledger: "quota_ledger.Ledger",
            headers, now: float | None = None,
-           exclude: set[str] | None = None) -> tuple[dict | None, dict]:
-    """返回 (选中的 route, 诊断信息)。候选顺序就是用户在向导里排的顺序。"""
+           exclude: set[str] | None = None,
+           prefer_first: bool = False) -> tuple[dict | None, dict]:
+    """返回 (选中的 route, 诊断信息)。候选顺序就是用户在向导里排的顺序。
+
+    prefer_first=True 用于「带图请求 + 本地视觉接管」：跳过会话粘性，
+    严格取排序第一的可用路由（即插到最前的本地模型），本地失败被排除后
+    才轮到后面的云端识图备用。默认 False，行为与 L3 原有逻辑逐字节一致。
+    """
     now = time.time() if now is None else now
     cap = capabilities_from_body(body)
     sid = session_id_from_body(headers, body)
@@ -113,11 +119,12 @@ def select(candidates: list[dict], body: dict, ledger: "quota_ledger.Ledger",
         return None, {"capabilities": cap, "session_id": sid,
                       "reason": "没有满足能力且可用的备用模型"}
 
-    sticky = ledger.sticky(sid)
-    if sticky:
-        hit = next((u for u in usable if str(u["route"].get("id")) == sticky), None)
-        if hit:
-            return hit["route"], {"capabilities": cap, "session_id": sid, "reason": "会话粘性"}
+    if not prefer_first:
+        sticky = ledger.sticky(sid)
+        if sticky:
+            hit = next((u for u in usable if str(u["route"].get("id")) == sticky), None)
+            if hit:
+                return hit["route"], {"capabilities": cap, "session_id": sid, "reason": "会话粘性"}
 
     # 同池多模型轮转：Groq / OpenRouter 这类共享额度的池，不要让第一条永远被先撞。
     # 跨厂商仍严格按用户顺序（按每组第一次出现的位置排序），组内才按轮转偏移。
@@ -135,6 +142,8 @@ def select(candidates: list[dict], body: dict, ledger: "quota_ledger.Ledger",
         return (group_start[u["pool"]], (pos - offset) % n)
 
     chosen = min(usable, key=sort_key)["route"]
-    ledger.set_sticky(sid, str(chosen.get("id", "")))
+    if not prefer_first:
+        ledger.set_sticky(sid, str(chosen.get("id", "")))
     ledger.bump_rotation(chosen)
-    return chosen, {"capabilities": cap, "session_id": sid, "reason": "按顺序选择"}
+    return chosen, {"capabilities": cap, "session_id": sid,
+                    "reason": "带图优先本地" if prefer_first else "按顺序选择"}

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import account_bridge as bridge
 import ai_router
 import ai_routes
+import vision_handoff
 import checks
 import configs
 import diagnostics
@@ -59,7 +60,13 @@ def _ai_state(data: dict) -> dict:
     """把 state 里的 AI 配置补齐成一份可直接写进 AstrBot 的合法值。"""
     pid = data.get("ai_preset") or "deepseek"
     p = configs.preset(pid)
+    # 旧安装可能残留「本地模型已就绪」：当前已换成云端 / 其它 AI 时不要再显示。
+    # LM Studio / vLLM 这类 region=local 的预设仍保留「需自己起服务」的 manual 提示。
+    lm_relevant = (local_model.runtime_target(data) is not None
+                   or p.get("region") == "local")
     return {"ai_preset": pid,
+            "local_model_active": lm_relevant,
+            "local_model_status": data.get("local_model_status") if lm_relevant else None,
             "ai_base_url": data.get("ai_base_url") or p["base_url"],
             "ai_model": data.get("ai_model") or p["model"],
             "ai_provider": data.get("ai_provider") or p["provider"],
@@ -67,6 +74,8 @@ def _ai_state(data: dict) -> dict:
             "ai_protocol": data.get("ai_protocol") or p["protocol"],
             "ai_proxy": data.get("ai_proxy") or "",
             "vision": bool(data.get("vision", False)),
+            # 内网 / 运营商自签 HTTPS 网关：默认关，勾了才信任那张证书
+            "ai_insecure_tls": bool(data.get("ai_insecure_tls", False)),
             "meme_llm": bool(data.get("meme_llm", False)),
             "install_memes": bool(data.get("install_memes", personalize.DEFAULT_INSTALL_MEMES)),
             # 账号登录：前端据此切换成「账号登录」填写框
@@ -80,7 +89,10 @@ def _ai_state(data: dict) -> dict:
                 saved=set((data.get("secrets") or {}).keys())),
             "max_ai_routes": ai_routes.MAX_ROUTES,
             # L3 智能额度路由：向导里只回显开关与端口，不下发任何账本里的 Key
-            "smart_quota_router": _router_config(data)}
+            "smart_quota_router": _router_config(data),
+            # 带图接管（B 为主 / A 兜底）：只回显「云端兜底 Key 是否已保存」
+            "vision_handoff": vision_handoff.public_config(data),
+            "vision_choices": vision_handoff.choices()}
 
 
 def _ai_local(base_url: str) -> bool:
@@ -106,6 +118,9 @@ class App:
         self.window_closed = False
         self.quitting = False  # 用户点了「退出」或「卸载」：main 看到就收摊
         self._checked: set[tuple] = set()
+        # 同一组 (地址/模型/Key/协议/代理) 探测出的「是否思考型接口」，
+        # 缓存命中时也回填 state，别让 handle_keys 因为不发请求而漏掉。
+        self._ai_thinking: dict[tuple, bool] = {}
         self._lock = threading.Lock()
         self.root = self.state = self.installer = None
         self._web = None
@@ -239,8 +254,9 @@ class App:
                 can_repair = any((Path(detected) / name).is_dir() for name in ("astrbot", "runtime"))
             except OSError:
                 pass
+        # local_model_status 由 _ai_state 按当前 AI 过滤后下发；这里别再无条件
+        # 回显 state 里的旧值，否则换成云端 AI 后仍会显示「本地模型已就绪」。
         return {"mode": self.mode, "default_path": default_path,
-                "local_model_status": self.state.data.get("local_model_status") if self.state else None,
                 "root": str(self.root) if self.root else None, "profile": profile,
                 "can_repair": can_repair,
                 "platform": self.state.data.get("platform", "napcat") if self.state else "napcat",
@@ -279,6 +295,19 @@ class App:
             self.installer.start()
         return {"ok": True, "resume": resume}
 
+    def _remember_thinking(self, cache: tuple) -> None:
+        """探测成功（含缓存命中）后把「是否思考型接口」写进 state。
+
+        step_configs 据此给 AstrBot 的 custom_extra_body 补 max_tokens，
+        避免「向导检查过了，但 QQ 上推理型模型还是空回复」。
+        """
+        if self.state is None:
+            return
+        flag = bool(self._ai_thinking.get(cache, False))
+        if self.state.data.get("ai_thinking") != flag:
+            self.state.data["ai_thinking"] = flag
+            self.state.save()
+
     def _check(self, field: str, body: dict) -> tuple[bool, str]:
         if field == "doubao":
             key = ("doubao", body.get("app_id", "").strip(), body.get("token", "").strip())
@@ -312,10 +341,13 @@ class App:
                 proxy = configs.normalize_proxy(raw_proxy)
             except ValueError as e:
                 return False, str(e)
-            cache = ("ai", ai["base_url"], ai["model"], k, ai["protocol"], proxy)
+            insecure_tls = bool(body.get("ai_insecure_tls", False))
+            cache = ("ai", ai["base_url"], ai["model"], k, ai["protocol"], proxy, insecure_tls)
             if cache in self._checked:
+                self._remember_thinking(cache)
                 return True, "可以用"
             checker = getattr(self.checks, "check_ai", None)
+            meta: dict = {}
             if checker is None:  # 兼容旧版假后端 / 单测
                 ok, msg = self.checks.check_deepseek(k)
             else:
@@ -329,9 +361,28 @@ class App:
                     accepts_vision = False
                 if accepts_vision:
                     kw["vision"] = bool(body.get("vision", False))
+                try:
+                    sig = inspect.signature(checker).parameters
+                except (TypeError, ValueError):
+                    sig = {}
+                if "insecure_tls" in sig:
+                    kw["insecure_tls"] = insecure_tls
+                try:
+                    accepts_meta = "meta" in inspect.signature(checker).parameters
+                except (TypeError, ValueError):
+                    accepts_meta = False
+                if accepts_meta:
+                    kw["meta"] = meta
                 ok, msg = checker(**kw)
             if ok:
                 self._checked.add(cache)
+                if meta.get("thinking"):
+                    self._ai_thinking[cache] = True
+                else:
+                    self._ai_thinking.pop(cache, None)
+                self._remember_thinking(cache)
+            else:
+                self._ai_thinking.pop(cache, None)
             return ok, msg
         if field != "doubao" and not key[1]:
             return False, "还没填"
@@ -415,6 +466,12 @@ class App:
             vision = bool(self.state.data.get("vision", False))
         else:
             vision = str(raw_vision).lower() in ("1", "true", "yes", "on")
+        # 自签 HTTPS 网关：前端不传（旧界面 / 单测）沿用已保存的
+        raw_insecure = body.get("ai_insecure_tls")
+        if raw_insecure is None:
+            insecure_tls = bool(self.state.data.get("ai_insecure_tls", False))
+        else:
+            insecure_tls = str(raw_insecure).lower() in ("1", "true", "yes", "on")
         raw_meme = body.get("meme_llm")
         if raw_meme is None:
             meme_llm = bool(self.state.data.get("meme_llm", False))
@@ -516,6 +573,23 @@ class App:
                 router_cfg = merged
             except (TypeError, ValueError) as e:
                 errors["smart_quota_router"] = str(e)
+        # ---- 带图接管：B 本地视觉为主 / A 云端识图兜底 ---------------------
+        raw_vh = body.get("vision_handoff")
+        vision_cfg = vision_handoff.config_from_state(self.state.data)
+        if raw_vh is not None:
+            if not isinstance(raw_vh, dict):
+                errors["vision_handoff"] = "带图接管开关格式不对"
+            else:
+                merged = {**vision_cfg,
+                          **{k: v for k, v in raw_vh.items() if k in vision_cfg}}
+                vision_cfg = vision_handoff.normalize(merged)
+        # L1 直连时 AstrBot 把 modalities=[] 判成「支持所有模态」，带图会原样
+        # 发给不识图的主模型而报错。必须有 L3 网关来做能力路由，所以开 B 就自动开 L3。
+        if vision_cfg["enable"] and not router_cfg["enable"]:
+            router_cfg["enable"] = True
+        # 云端兜底 Key：留空表示沿用已保存的，绝不写进明文 state.json
+        raw_cloud_key = body.get("vision_cloud_key")
+        new_cloud_key = str(raw_cloud_key).strip() if raw_cloud_key is not None else ""
         if errors:
             return {"ok": False, "errors": errors}
         if official:
@@ -536,6 +610,7 @@ class App:
                                               "ai_model": ai["model"], "ai_provider": ai["provider"],
                                               "ai_type": ai["type"], "ai_protocol": ai["protocol"],
                                               "ai_proxy": proxy, "vision": vision,
+                                              "ai_insecure_tls": insecure_tls,
                                               "allow_empty_key": ai_local})
             else:
                 ok, msg = self._check(field, {"value": vals[field]})
@@ -554,6 +629,8 @@ class App:
                 "ai_model": r["model"], "ai_provider": r["provider"],
                 "ai_type": r["type"], "ai_protocol": r["protocol"],
                 "ai_proxy": r["proxy"], "vision": r["vision"],
+                "ai_insecure_tls": bool(r.get("insecure_tls",
+                                             self.state.data.get("ai_insecure_tls", False))),
                 "allow_empty_key": True})
             if not ok:
                 errors[f"ai_routes.{r['id']}"] = f"备用「{r['label']}」：{msg}"
@@ -575,6 +652,8 @@ class App:
             # state.json 是明文 JSON，绝不能留 Key。
             for name, value in ai_routes.take_secrets(routes):
                 self.state.set_secret(name, value)
+            if new_cloud_key:
+                self.state.set_secret(vision_handoff.SECRET_NAME, new_cloud_key)
             if is_account:
                 # 本地桥接自己的 api-key 随机生成一次、之后复用；AstrBot 与探测都用它。
                 # 不进 SECRET_FIELDS，因为它不是用户要填的字段。
@@ -585,11 +664,19 @@ class App:
                                    ai_model=ai["model"], ai_provider=ai["provider"],
                                    ai_type=ai["type"], ai_protocol=ai["protocol"],
                                    ai_proxy=proxy, vision=vision, meme_llm=meme_llm,
+                                   ai_insecure_tls=insecure_tls,
                                    install_memes=install_memes,
                                    auth_mode=p.get("auth_mode", ""), account_label=account_label,
                                    bridge_port=bridge_port, bridge_proxy=proxy,
                                    bridge_provider=p.get("bridge_provider", ""),
-                                   ai_routes=routes, smart_quota_router=router_cfg)
+                                   ai_routes=routes, smart_quota_router=router_cfg,
+                                   vision_handoff=vision_cfg)
+            # 上面已写入新的 ai_preset / base_url，这时判断才准：换成云端 / 其它
+            # AI 就清掉旧「已就绪」提示。local_model_pid / exe 保留给 stop_all
+            # 释放本项目起过的 Ollama，不能在这里删。
+            if p.get("region") != "local" and local_model.runtime_target(self.state.data) is None:
+                self.state.data.pop("local_model_status", None)
+                self.state.data.pop("local_model_released", None)
             self.state.save()
             self.installer.provide("keys", {"owner_qq": qq})
         return {"ok": True}
@@ -675,12 +762,19 @@ class App:
 
     def _router_status(self) -> dict:
         cfg = _router_config(self.state.data if self.state else {})
+        vh = vision_handoff.config_from_state(self.state.data if self.state else {})
+        local_vh = {"enable": bool(vh.get("enable")),
+                    "local_preset": vh.get("local_preset"),
+                    "idle_unload_seconds": vh.get("idle_unload_seconds"),
+                    "cloud_fallback": bool(vh.get("cloud_fallback"))}
         if not cfg["enable"]:
-            return {"enabled": False, "ok": False, "port": cfg["port"], "offline": True}
+            return {"enabled": False, "ok": False, "port": cfg["port"], "offline": True,
+                    "vision_handoff": local_vh}
         remote = ai_router.router_status(cfg["port"], timeout=1)
         return {"enabled": True, "port": cfg["port"], "ok": bool(remote.get("ok")),
                 "offline": bool(remote.get("offline")), "summary": remote.get("summary", {}),
-                "message": remote.get("message", "")}
+                "message": remote.get("message", ""),
+                "vision_handoff": {**local_vh, **(remote.get("vision_handoff") or {})}}
 
     def handle_router_status(self, _q) -> dict:
         return self._router_status()
@@ -736,13 +830,18 @@ class App:
             services.allow_start(self.state)
             if not (self._starter and self._starter.progress()["running"]):
                 # 先后顺序：账号桥接 / 本地模型 / L3 网关 都要在 AstrBot 之前起来。
+                # 本地模型这一步只在当前 Base URL 确实指向 Ollama(11434) 时加入；
+                # 用云端 / 运营商网关 / 其它本地中转时，连这一步都不出现，
+                # 绝不会因为 state 里残留旧模型名就把 Ollama 拉起来。
+                need_local = local_model.runtime_target(self.state.data) is not None
                 steps = [installer.Step("account_bridge", "确认账号登录桥接",
-                                        installer.step_account_bridge),
-                         installer.Step("local_model", "确认本地模型服务",
-                                        installer.step_runtime_local_model),
-                         installer.Step("ai_router", "确认智能额度路由（开关打开才执行）",
-                                        installer.step_ai_router),
-                         installer.Step("astrbot", "启动 AstrBot", installer.ensure_astrbot)]
+                                        installer.step_account_bridge)]
+                if need_local:
+                    steps.append(installer.Step("local_model", "确认本地模型服务",
+                                                installer.step_runtime_local_model))
+                steps += [installer.Step("ai_router", "确认智能额度路由（开关打开才执行）",
+                                         installer.step_ai_router),
+                          installer.Step("astrbot", "启动 AstrBot", installer.ensure_astrbot)]
                 if self.state.data.get("platform") == "official":
                     steps.append(installer.Step("qq", "确认 QQ 连接", installer.wait_official))
                 if self.state.data.get("platform") != "official":
@@ -803,9 +902,13 @@ class App:
             self._stop_runtime()
             services.allow_start(self.state)
             keys = list(steps)
-            # stop_all 统一释放了本地模型，任何「重启」路径都必须重新把它拉起来，
-            # 否则改设置 / 重新连接之后 AstrBot 上线了、11434 却没人监听。
-            if "local_model" not in keys and any(
+            # 当前 AI 不再指向 Ollama 时，改设置 / 重连都不要重跑本地模型步骤；
+            # 仍指向 Ollama 时，stop_all 刚释放过它，任何重启路径都要重新拉起，
+            # 否则 AstrBot 上线了、11434 却没人监听。
+            need_local = local_model.runtime_target(self.state.data) is not None
+            if not need_local and "local_model" in keys:
+                keys.remove("local_model")
+            if need_local and "local_model" not in keys and any(
                     s["key"] == "local_model" for s in self.installer.progress()["steps"]):
                 keys.insert(0, "local_model")
             # stop_all 也会停掉本机桥接；账号登录模式下重启必须重新拉起，
@@ -827,7 +930,7 @@ class App:
 
     def handle_apply(self, _b) -> dict:
         return self._restart_steps(["configs", "account_bridge", "local_model", "ai_router", "llm_wire",
-                                    "astrbot", "napcat", "import", "login"])
+                                    "vision_handoff", "astrbot", "napcat", "import", "login"])
 
     def handle_reconnect(self, _b) -> dict:
         # Resume unfinished steps; completed extraction and imports stay intact.

@@ -92,6 +92,9 @@ function shell(page, title, sub, bodyHtml, footHtml, say) {
 
 /** 本地模型自动部署结果：成功一句提示，失败给出可直接照抄的命令，不吓人也不藏问题。 */
 function localModelHint() {
+  // 当前 AI 与本地模型无关时，即使 state.json 里还留着上次的部署结果也不显示。
+  // server 的 /api/info 会按当前预设 / Base URL 给出 local_model_active。
+  if (!S.info?.local_model_active) return "";
   const s = S.info?.local_model_status;
   if (!s) return "";
   if (s.manual) return `<div class="note" id="lmhint">${esc(s.hint || "")}</div>`;
@@ -237,6 +240,8 @@ const HELP = {
       <li><b>模型名</b>：按服务商文档填。标「长期免费」的预设已经填好免费模型名；「赠额 / 试用」不是永久免费，「⚠ 已失效」的不要选。所有模型名与额度按 <b>2026-11-30</b> 核实清单填写，接入当天请回官方 pricing 与 rate-limits 两页复核。</li>
       <li><b>API Key</b>：切换预设时会显示申请地址。本机 Ollama / LM Studio 一般不用填。Key 用 Windows DPAPI 加密存在本机，日志会脱敏。</li>
       <li><b>运行时代理</b>：海外服务在国内直连不通时，填代理端口（如 <code>10808</code>）或完整地址 <code>http://127.0.0.1:10808</code>。只影响她发给 AI 的请求，QQ 登录和本机模型不走代理。留空直连。</li>
+      <li><b>运营商 / 自建网关</b>：Base URL 填到 <code>/v1</code> 为止，别把 curl 里完整的 <code>/v1/chat/completions</code> 粘进来（安装程序会自动截掉，AstrBot 和探测都会自己再拼一次）。带 <code>reasoning</code> 字段的推理型接口（例如某些 DeepSeek-V4-Flash 网关）已经给足探测预算，并会在后台自动补 <code>max_tokens</code>，不会再误报「没返回内容」。命令行 <code>curl -k</code> 能通、这里报「连不上」或「证书不被信任」，就勾上面的<b>「接口用了自签 HTTPS 证书」</b>：本包会单独信任那张网关证书，不关闭全局校验。</li>
+      <li><b>报「连不上」怎么查</b>：现在的错误会把底层原因一起写出来（域名解析 / 连接被拒 / 超时 / 证书 / 代理），照着改就行。最常见两条：① <b>运行时代理留着之前给海外 AI 填的端口</b>，把代理框清空直连再试；② 填的是 <code>127.0.0.1:xxxx</code> 本地中转，那个中转服务没启动。非标准端口（如 <code>8443</code>）还要确认防火墙放行。</li>
       <li><b>这个模型需要看图</b>：默认不勾。安装程序会把消息写成纯文本结构，保证模型收得到正文；只有视觉模型才勾，勾了会改成多模态结构，工具调用仍保留。所有带「可看图」标记的本地视觉预设（Qwen3-VL 系、Qwen2.5-VL-3B、Gemma 3 4B）都会自动勾上，纯文本模型千万别勾。</li>
       <li><b>让模型自己挑表情包</b>：默认关。开启要模型支持 function calling，但工具结果会让 AstrBot 再生成一条，QQ 上常表现为同一句回复发两遍，本地模型还多跑一轮推理。表情包素材本身是「更多能力」里的另一项可选安装，默认不下载图片、她也不会尝试发图；开启后才按概率被动发图。定时提醒 / 改签名工具不受影响。</li>
     </ol>
@@ -249,9 +254,9 @@ const HELP = {
     免费政策变动通常不发公告、只改页面，接入当天请打开官方 pricing 与 rate-limits 两页各看一眼。</p>
 
     <details><summary>① 长期免费层 · 国内直连（中文首选，本期确定性最高）</summary><ul>
-      <li><b>智谱 GLM-4.7-Flash</b>：输入 / 输出 / 缓存全免费、无到期日，200K 上下文、支持工具调用，<b>官方定价页明示调用 API 不强制实名</b>（但 2026-11-21 周报写「需实名、约 30 QPS」，实名口径有分歧，以控制台为准）；不识图。要识图选 <b>GLM-4.6V-Flash</b>。GLM-4.5-Flash 于 2026-01-30 下线、请求自动路由到 4.7；<b>GLM-4-Flash-250414 在 2026-11 零费率清单里仍列为免费，是否同步下线待核实</b>。</li>
-      <li><b>百度千帆 ERNIE-Speed / Lite / Tiny</b>：官方公告「计划长期开放」，需在控制台点「免费开通」，<b>必须实名</b>；Speed-128K 为 128K 上下文、支持工具调用，VL 款才识图。<b>2026-11-23 周报列「千帆 7 款模型退役」，本次未拿到名单，接入前先在控制台确认 ERNIE-Speed-128K 仍在架。</b></li>
-      <li><b>讯飞星火 Spark Lite</b>：官网 0 元 / 百万 Token，2026-11 多方口径为 <b>QPS 上限 2</b>、个人实名再送 20 万 Token 免费包（原写「20 / 40 并发」已更正）；约 8K 上下文仍缺官方定价页佐证，<b>不识图、不支持 Function Call</b>，只适合高频短问答。</li>
+      <li><b>智谱 GLM-4.7-Flash / GLM-4.6V-Flash</b>：输入 / 输出 / 缓存全免费、无到期日，200K 上下文、支持工具调用，<b>官方定价页明示调用 API 不强制实名</b>（但 2026-11-21 周报写「需实名、约 30 QPS」，实名口径有分歧，以控制台为准）；4.7 不识图，要识图选 4.6V。GLM-4.5-Flash 于 2026-01-30 下线、请求自动路由到 4.7；<b>GLM-4-Flash-250414 已确认仍在 2026-12-01 官方免费清单</b>。<b style="color:#c33">2026-12-02 三次复核：这两款都还免费、没下线，连续 429 是限流不是失效</b>——官方错误码 1302 速率限制 / 1305 模型访问量过大 / 1308·1310 周期上限 / 1113 欠费都返回 429，按 Retry-After 退避、降并发即可，别换 Key、别删预设。官方未公布免费档并发数值，以控制台「速率限制」为准。</li>
+      <li><b>百度千帆 ERNIE-Speed / Lite / Tiny</b>：官方公告「计划长期开放」，需在控制台点「免费开通」，<b>必须实名</b>；Speed-128K 为 128K 上下文、支持工具调用，VL 款才识图。<b>2026-12-02 收窄</b>：11-23 退役的是 OCR / 图像 / 多模态共 7 款（PaddleOCR-VL、DeepSeek-OCR、Qwen-Image 系列、InternVL3-38B 等），<b>不含 Speed / Lite</b>；长期免费档仍在、不限总量、约 QPS 50，请求密集会排队或限流。</li>
+      <li><b>讯飞星火 Spark Lite</b>：官网 0 元 / 百万 Token 长期有效，<b>QPS 上限 2</b>；<b>个人免费包 200 万 Token / 有效期 1 年</b>、实名再送 20 万 Token 包（原写「20 / 40 并发」已更正，也别把 0 元单价当成无限量）；约 8K 上下文仍缺官方定价页佐证，<b>不识图、不支持 Function Call</b>，只适合高频短问答。</li>
       <li><b>美团 LongCat</b>：官方更新日志写明初始 <b>500 万 Token / 天</b>、提交有效反馈每日最多刷新至 <b>1.2 亿</b>（第三方常误传为「5000 万/天」，别照抄）；<b>Flash-Omni-2603</b>（2026-03-11 发布）支持识图、语音与原生 Function Call，128K 上下文。</li>
       <li><b>腾讯混元 Lite（本次复核新增，缺可核对端点故未做成预设）</b>：2026-11 零费率清单把它列为长期免费（256K），CNESA 周报也写「TokenHub 混元 Lite 长期免费 + 新人每模型 100 万 Token / 1 年」；要用的话先到腾讯云控制台确认端点与模型名。</li>
       <li><b>硅基流动已移出本组</b>：2026-11 复核确认对话类 LLM 免费已取消，只剩工具类 0 元模型与一次性 14 元注册券，详见下方「②③ 赠额」。默认模型 Qwen2.5-7B-Instruct 属对话类，要长期免费对话改选智谱 GLM-4.7-Flash。</li>
@@ -259,11 +264,11 @@ const HELP = {
 
     <details><summary>① 长期免费层 · 海外（大陆均需合规代理，先看这一条再谈额度）</summary><ul>
       <li><b>Groq</b>：<b>30 RPM / 1K RPD / 8K TPM / 200K TPD</b>（官方 Free Plan Limits，以控制台为准），免绑卡免手机、速度极快，最适合挂 QQ。免费档三款：<code>openai/gpt-oss-120b</code>、<code>openai/gpt-oss-20b</code>、<code>qwen/qwen3.8-27b</code>（这一款支持识图、262K）。<b>按组织共享配额，不是按 Key</b>，团队多人共用会迅速吃满 8K TPM。</li>
-      <li><b>Google Gemini 4 Hydrogen</b>：Gemini 4 系列<b>唯一</b>有免费层的型号（Carbon / Argon / Neon 都标 not available on the Free tier），1M 上下文、识图、工具、结构化输出齐全，免绑卡。<b>免费层数据会被用于改进 Google 产品</b>，别传敏感文档。具体 RPD 官方未固定公布，要进 AI Studio 项目页看实时额度，太平洋零点重置。</li>
+      <li><b>Google Gemini 免费层</b>：<b>2026-12-02 更正「Hydrogen 是唯一免费型号」的旧说法</b>——12-01 周报确认 Hydrogen 与 Gemini 3.8 / 3.6 / 3.5 Flash-Lite、2.5 Pro 同享 AI Studio 免费层，第三方当日在列 15 个免费模型（含 <code>gemini-2.5-flash</code>、<code>gemini-3.5-flash-lite</code>、<code>gemma-4-26b-a4b-it</code>）；<b>Carbon / Argon / Neon 仍明确不在免费层</b>，照旧教程写这三个会直接吃 429。名单来源有冲突（第三方 15 个里未列 Hydrogen），接入前在 AI Studio 确认；报 404 / 额度错就改填 <code>gemini-2.5-flash</code>。1M 上下文、识图、工具、结构化输出齐全，免绑卡。<b>免费层数据会被用于改进 Google 产品</b>，别传敏感文档。具体 RPD 官方未固定公布，要进 AI Studio 项目页看实时额度，太平洋零点重置。</li>
       <li><b>OpenRouter <code>:free</code></b>：20 RPM；未充值 50 RPD，累计充值满 $10 后 1,000 RPD（UTC 日计，失败请求不计；部分资料把门槛记为 9 credits，以控制台为准）。名单日更，调用前查 <code>/api/v1/models</code>；免费端点上下文可能小于付费端点，长文档会静默截断；官方 FAQ 自述 :free 通常不适合生产。<b>2026-11 复核补充</b>：限额按账户不按 Key，多开 Key 不增容量；<b>账户余额为负时连 :free 请求也返回 402</b>。</li>
       <li><b>Cloudflare Workers AI</b>：每日 10,000 Neurons，UTC 00:00（北京时间早 8 点）硬重置、超限直接报错而非降级；免绑卡，官方声明不用用户数据训练；前沿模型仍需付费计划。</li>
       <li><b>NVIDIA NIM</b>：全部模型可免费原型调用，多数 40 RPM、不按 token 计费；Nemotron 3 系列最高 1M 上下文，部分模型支持多模态与工具。需注册验证账号，<b>官方措辞 prototype only</b>——拿免费 Key 跑商用上线违反其明示用途。</li>
-      <li><b>Mistral Free mode</b>：默认档、免绑卡，仍可用；原清单写「2026-10-07 定价页静默删掉『每月 $10』那行」，改为<b>不公布数字的动态限流</b>，以后台 Limits 页为准——可用但不可规划容量。预览版模型输入可能用于训练。<b>二次复核注</b>：2026-11 第三方只说「1 RPS / 500K TPM / 每月 10 亿 Token 是历史社区报告、非当前保证」，方向一致，但该具体日期与旧表述本次未取得 Mistral 官方一手佐证，别当确定事实。</li>
+      <li><b style="color:#c33">Mistral Free mode 已移出本组（2026-12-01）</b>：<b>三次复核推翻 11-30 结论</b>——12-01 起每月额度拆成「自家 Vibe / Studio 使用」与「第三方 API 调用」两笔独立账，<b>免费档不再含任何免费月度 API 用量</b>；8 月那批「Experiment 计划覆盖全系模型 API、免绑卡」的教程已过时。多家 12-01 汇总一致写 <code>no API usage</code>，官方 tier 页本轮未能直连复核，若你后台仍显示 API 免费额度以控制台为准。下拉已禁用，改选 Groq / OpenRouter :free / Gemini 免费层。</li>
       <li>常被漏掉的两个官方口径确实免费的兜底：<b>OVHcloud AI Endpoints</b>（欧盟托管，匿名 2 RPM/IP、免密钥）与 <b>SambaNova Cloud</b>（20 RPM / 20 RPD / 20 万 Token 每日）；商用前自读条款。</li>
     </ul></details>
 
@@ -271,8 +276,8 @@ const HELP = {
     <p>正确用法是「先大额后小额、按有效期最短的先跑」，不要并行烧；赠额耗尽或到期即停。</p><ul>
       <li>国内：百炼每模型约 100 万 Token / 90 天 / 仅华北2 / 需实名（务必开「用完即停」）；腾讯云 TokenHub 每模型 100 万 Token / 1 年（活动截至 2026-12-31，另见①组的混元 Lite 长期免费层）；千帆赠额 17 款各 100 万 Token / 3 个月；火山方舟 50 万 Token + 安心体验模式；Kimi 15 元代金券 / 3 个月；<b>硅基流动 14 元注册券</b>（对话类免费已取消）；<b>MiniMax 15 元新客券</b>（券面至 2026-12-31、需实名，本次复核更正，原写「无免费」）；阶跃 Step Plan「2026-11 关闭领取」<b>本次无法证实</b>（2026-11-21 周报未收录），以官方活动页为准。</li>
       <li>本次复核补漏、但<b>缺可核对端点故未做成预设</b>：魔搭 ModelScope（50+ 开源模型每天 2000 次、单模型 500 次）、书生·浦语 InternLM（每月 100 万输入 + 300 万输出 Token、10 RPM）、百川智能 80 元赠金、小米 MiMo 免费体验额度（数值待核实）。</li>
-      <li>国外：Hugging Face 免费账户每月 $0.10（PRO $2/月，该数字本次未独立复核）；Cohere Trial key 每月 1,000 次 / Chat 20 RPM；<b>Cerebras 必须绑卡</b>领一次性 $5、30 天到期，已无常驻免费层；Together 注册赠额 + 少量随时可能下线的 Free 端点；Fireworks 首注赠额（精确值官方页未读到，待核实）；Perplexity 部分新账号 $10 / 60 天。</li>
-      <li><b>OpenAI 的「Free $100/month」不是送钱</b>：那列叫 Usage limits（每月获准用量上限），只限定最多能用多少，不往余额放钱；Free 组织既无赠金也无充值时请求照样因余额不足失败；原清单判「新号自动送 $5」早已取消，<b>但 2026-11-29 总表仍列「$5 / 3 个月」，两者冲突</b>，以注册后控制台余额为准，别预设能白嫖。另 ChatGPT Pro / Business 订阅可领每月 $100–500 API 额度（需订阅满 7 天、同邮箱同所有者，当周期作废不结转）。</li>
+      <li>国外：Hugging Face 免费账户每月 $0.10（PRO $2/月，该数字本次未独立复核）；Cohere Trial key 每月 1,000 次 / Chat 20 RPM；<b>Cerebras 必须绑卡</b>领一次性 $5、30 天到期，已无常驻免费层；Together 注册赠额 + 少量随时可能下线的 Free 端点；<b>Fireworks Muse Glimmer 30B SFT 免费微调已于 2026-11-30 结束</b>，首注赠额精确值仍待核；Perplexity 部分新账号 $10 / 60 天。</li>
+      <li><b>OpenAI 的「Free $100/month」不是送钱</b>：那列叫 Usage limits（每月获准用量上限），只限定最多能用多少，不往余额放钱；Free 组织既无赠金也无充值时请求照样因余额不足失败；原清单判「新号自动送 $5」早已取消，<b>但 2026-11-29 总表仍列「$5 / 3 个月」，两者冲突</b>，以注册后控制台余额为准，别预设能白嫖。<b>12-02 补充</b>：11-25 官方公布 12 月起 Chat / Work / Codex 共用一个 token 池、按 token 计量；12-01 汇总称符合条件组织开启数据共享可换每日免费额度（约 1M tokens/day），待官方确认。另 ChatGPT Pro / Business 订阅可领每月 $100–500 API 额度（需订阅满 7 天、同邮箱同所有者，当周期作废不结转）。</li>
       <li><b>Anthropic 无常驻免费层</b>：原清单写 2026-10 起向符合条件的 Max / Team 订阅组织发每月 $100 / $200 / 最高 $500，Free / Pro 不适用，取消订阅即失效；<b>该订阅额度本次未取得一手佐证</b>。</li>
       <li>明确不免费、选型前直接排除：<b>xAI（Grok）</b>按预充值、官方未设免费层；<b>DeepSeek 官方 API</b>只有按量计费与时段折扣；<b>Meta Llama API</b> 已停服；<b>MiniMax</b> 无永久免费模型（但有上述 15 元新客券，别再写「完全无免费」）。</li>
     </ul></details>
@@ -281,16 +286,20 @@ const HELP = {
       <li><b>GitHub Models</b> — 2026-07-30：playground、模型目录、推理 API、BYOK 对含存量用户在内的全部客户永久退役（官方 Blog 记载 7/1 公告）。→ Groq / OpenRouter :free / Azure AI Foundry</li>
       <li><b>Meta Llama API</b> — 2026-07-06：公共预览结束、请求返回停用提示（Llama 权重不受影响）。→ Groq / OpenRouter 上的 Llama</li>
       <li><b>Cerebras 常驻免费层</b> — 2026-08 起：改绑卡 $5 / 30 天。→ Groq 同款 gpt-oss 免费</li>
-      <li><b>GLM-4.5-Flash</b> — 2026-01-30：下线、自动路由到 4.7-Flash。→ 直接填 GLM-4.7-Flash。<b>GLM-4-Flash-250414 仍在 2026-11 零费率清单里，是否同步下线待核实，别一并判死。</b></li>
+      <li><b>GLM-4.5-Flash</b> — 2026-01-30：下线、自动路由到 4.7-Flash；2026-12-01 官方免费清单已不再列出它。→ 直接填 GLM-4.7-Flash。<b>GLM-4-Flash-250414 三次复核确认仍在免费清单，别一并判死；4.7 / 4.6V 连续 429 属限流，不是失效。</b></li>
       <li><b>Hugging Face 旧 serverless</b> — 2025-07 起：并入 Inference Providers、只留 CPU 小模型（「$0.10/月」本次未独立复核）。→ NIM / Groq</li>
       <li><b>Groq 上 Llama 3.1 8B / 3.3 70B 免费档</b> — 2026-08-16：免费档与开发者档均下线，模型页改标 Enterprise / Contact Sales。→ gpt-oss-20b / qwen3.8-27b</li>
-      <li><b>Mistral「每月 $10」</b> — 原写 2026-10-07 定价页静默删行、未发公告（该日期本次未取得官方一手佐证）。→ Free mode 可用但不可规划容量</li>
+      <li><b style="color:#c33">Mistral 免费 API 用量</b> — 2026-12-01：每月额度拆两笔账，<b>免费档不再含任何免费月度 API 用量</b>（推翻 11-30「Free mode 仍可用」结论）。多来源一致、官方 tier 页本轮未能直连复核。→ Groq / OpenRouter :free / Gemini 免费层</li>
       <li><b>阶跃星辰 Step Plan 免费领取</b> — 原写「2026-11 关闭新增领取通道」，<b>2026-11-21 周报未收录该条目，本次无法证实</b>，以官方活动页当日状态为准。</li>
       <li><b>硅基流动「对话类小模型永久免费」</b> — 2026-11 复核：对话类 LLM 免费已取消，只剩工具类 0 元模型。→ 长期免费对话改选智谱 GLM-4.7-Flash</li>
-      <li><b>百度千帆 7 款模型</b> — 2026-11-23：周报列退役但名单未公布，用 ERNIE-Speed 前先查控制台在架状态。→ 智谱 GLM-4.7-Flash / 讯飞 Spark Lite</li>
+      <li><b>百度千帆 7 款模型</b> — 2026-11-23：退役的是 OCR / 图像 / 多模态（PaddleOCR-VL、DeepSeek-OCR、Qwen-Image 系列、InternVL3-38B 等），<b>不含 ERNIE-Speed / Lite</b>；12-01 确认长期免费档仍在、约 QPS 50。→ Speed-128K 可继续用</li>
       <li><b>阿里云百炼 qwen4-max-preview</b> — 2026-11-25：预览期结束。→ 改 qwen-plus 等在架正式型号</li>
       <li><b>PPIO 派欧云 3 款模型</b> — 2026-11-27：下线。→ 按控制台在架型号改</li>
       <li><b>阿里云百炼 Token Plan 新客首购 5 折</b> — 2026-11-30：促销活动结束（不是免费额度失效，别混为一谈）。</li>
+      <li><b>Fireworks Muse Glimmer 30B SFT 免费微调</b> — 2026-11-30：免费期结束。→ 按 fireworks.ai/pricing 当期赠额</li>
+      <li><b>智谱 AutoClaw 第四周 1 亿 Token</b> — 2026-11-29 23:59：活动额度清零，<b>与 GLM-4.7-Flash / 4.6V-Flash 常驻免费层不是一回事</b>，别看到「智谱额度清零」就以为免费模型下线。</li>
+      <li><b>Gemini 4 Carbon 首发优惠价</b> — 2026-11-30：首发优惠到期；Carbon 本来就不在免费层。→ Hydrogen / 2.5 Flash 等免费层型号</li>
+      <li><b>Novita Apodex 1.1 Mini / Maritaca S5-free / Inference.net</b> — 2026-11-12 ~ 11-20：三处免费额度先后关闭，12-01 个别汇总表仍列 Novita，按关停口径处理。→ Groq / Cloudflare</li>
     </ul><p>另外三类高发坑：凡宣称「免费无限 GPT-4 / Claude Opus」的中转站一律按疑似不实剔除（多为盗刷 Key，有封号与数据泄露双重风险）；「需充值任意金额即享免费」本质是付费低价；云厂商通用代金券是云抵扣金、不是模型 API 免费层。</p></details>
 
     <details><summary>能力速查：免费层里同时「识图 + 工具调用 + ≥128K」的选项</summary><ul>
@@ -303,13 +312,13 @@ const HELP = {
     <details><summary>隐性限制（免费层的代价不在钱，在确定性）</summary><ol>
       <li><b>数据训练</b>：Google 免费层标注 Used to improve our products: Yes，付费列才是 No；Mistral 预览版不受训练退出开关保护。免费层一律不进生产敏感数据、不进客户个人信息。</li>
       <li><b>并发与重置</b>：Cloudflare UTC 00:00 硬重置，Gemini 太平洋午夜，OpenRouter UTC 日计且多开 Key / 多开号无效，LongCat 靠提交反馈刷新——可用性曲线和北京时间工作日是错位的，定时任务按重置点排。</li>
-      <li><b>限流不承诺</b>：Google 官方原话「指定速率限制不保证，实际容量可能变化」；Mistral / Together 已改动态限流。撞 429 别重试风暴，按 retry-after 退避；代码里把 <b>402（额度/计费，换 Key 或换家）与 429（限流，退避重试）分开处理</b>。</li>
+      <li><b>限流不承诺，429 不等于「免费没了」</b>：Google 官方原话「指定速率限制不保证，实际容量可能变化」；Together 动态限流；<b>智谱免费档 2026-12-02 实测高频 429，但官方免费清单仍在列</b>。智谱官方错误码表：1302 账户速率限制、1305 模型访问量过大、1308/1310 周期上限、1113 欠费——四种都返回 429，<b>先看业务错误码再决定退避 / 降并发 / 充值，别急着换 Key 或删预设</b>。撞 429 别重试风暴，按 Retry-After 退避；代码里把 <b>402（额度/计费，换 Key 或换家）与 429（限流，退避重试）分开处理</b>。</li>
       <li><b>商用与 SLA</b>：所有①类免费档都不提供 SLA，智谱 / 千帆 / 讯飞 / LongCat 的免费档允许商用但不承诺可用性；硅基流动只剩工具类 0 元模型可长期用、不适用「对话免费档允许商用」的说法；NVIDIA NIM 是 prototype only。</li>
       <li><b>国内合规</b>：国内平台全部要手机号，千帆 / 百炼 / 火山 / Kimi 强制实名；生成内容按规定做标识，免费不豁免备案与内容安全责任。国外服务在大陆需合规跨境网络条件，企业生产还涉及数据出境合规。</li>
     </ol></details>
 
     <details><summary>选型建议（按场景抄）</summary><ul>
-      <li><b>个人学习 / 原型</b>：国内 <b>GLM-4.7-Flash + GLM-4.6V-Flash</b> 一对（免实名、200K、白纸黑字免费，确定性最高）；要识图 Agent 换 LongCat-Flash-Omni-2603。国外 <b>Groq 主调 + OpenRouter :free 容灾</b>，都不绑卡，十分钟搭双活。</li>
+      <li><b>个人学习 / 原型</b>：国内 <b>GLM-4.7-Flash + GLM-4.6V-Flash</b> 一对（免实名、200K、白纸黑字免费），<b>但 2026-12-02 复核：免费档高峰限流常见，别当稳定底座</b>——把它们排进 L1/L3 备用链、用 Groq / OpenRouter 或本地小模型兜底；要识图 Agent 换 LongCat-Flash-Omni-2603 或本地 VL。国外 <b>Groq 主调 + OpenRouter :free 容灾</b>，都不绑卡，十分钟搭双活。</li>
       <li><b>多模态 / 长文档</b>：Gemini 4 Hydrogen（1M、识图、工具齐全），敏感文档改走 NIM 的 Nemotron VL 或 Cloudflare（官方声明不训练）。别照旧教程写 Carbon / Argon，会直接吃 429。</li>
       <li><b>中文低成本兜底</b>：千帆 ERNIE-Speed-128K 主兜底 + Spark Lite 高频短问答 + 硅基流动<b>工具类 0 元模型</b>（bge-m3 / bge-reranker-v2-m3）做向量 / 重排；<b>对话类小模型免费已取消，别再拿它当免费聊天兜底</b>。②类赠额按「90 天 → 3 个月 → 50 万 → 15 元」顺序消耗。</li>
       <li><b>Agent / 编码工具链</b>：GLM-4.7-Flash（官方点名兼容 Claude Code / Roo Code 工具调用）与 Groq qwen3.8-27b 优先；OpenRouter :free 只做第三路兜底。</li>
@@ -317,8 +326,9 @@ const HELP = {
       <li>本地 Ollama / LM Studio / vLLM 属于自托管推理，不算「免费 API」（无服务端点、无厂商 SLA、算力自担），已在下面单独分组。</li>
     </ul></details>
 
-    <p>顺带更正两条旧说法：<b>Mistral Free mode 仍在</b>（只是不再公布额度数字），<b>Cerebras 改成了必须绑卡的 $5 / 30 天试用</b>；GitHub Models 已从推荐名单移除。免费额度按账号 / 组织算，群聊插话频繁时偶发 429 属正常。</p>
-    <p><b>2026-11-30 二次复核要点</b>：能与官方页对上的数字都保留（智谱 / GitHub Models / Meta Llama / Cerebras / Cloudflare / OpenRouter / Groq / Gemini Hydrogen / LongCat / SambaNova）；<b>改掉 4 处</b>——硅基流动对话类免费已取消、MiniMax 其实有 15 元新客券、Spark Lite 是 QPS=2 而非 20/40 并发、GitHub Models 公告是 7/1；<b>补了 11 月下旬退役提醒</b>与腾讯混元 Lite / 魔搭 / InternLM 等遗漏入口；<b>仍标「待核实」</b>：Mistral 10/07 日期、Anthropic 订阅额度、Gemini 4 非 Hydrogen 档、OpenAI $5 赠金是否取消、阶跃 Step Plan 状态、HF $0.10/月。详见仓库《免费AI清单二次复核说明.md》。</p>
+    <p>顺带更正两条旧说法：<b style="color:#c33">Mistral Free mode 自 2026-12-01 起不含免费 API 用量，已从长期免费组移出并禁用</b>，<b>Cerebras 改成了必须绑卡的 $5 / 30 天试用</b>；GitHub Models 已从推荐名单移除。免费额度按账号 / 组织算，群聊插话频繁时偶发 429 属正常。</p>
+    <p><b>2026-11-30 二次复核要点</b>：能与官方页对上的数字都保留（智谱 / GitHub Models / Meta Llama / Cerebras / Cloudflare / OpenRouter / Groq / Gemini Hydrogen / LongCat / SambaNova）；<b>改掉 4 处</b>——硅基流动对话类免费已取消、MiniMax 其实有 15 元新客券、Spark Lite 是 QPS=2 而非 20/40 并发、GitHub Models 公告是 7/1；<b>补了 11 月下旬退役提醒</b>与腾讯混元 Lite / 魔搭 / InternLM 等遗漏入口；<b>仍标「待核实」</b>：Anthropic 订阅额度、OpenAI $5 赠金是否取消、阶跃 Step Plan 状态、HF $0.10/月。详见仓库《免费AI清单二次复核说明.md》。</p>
+    <p><b>2026-12-02 三次复核要点（起因：GLM-4.7-Flash / 4.6V-Flash 连续 429）</b>：<b>两款仍免费、未下线</b>，12-01 官方免费清单在列，429 是 1302/1305/1308/1310/1113 限流类错误，按 Retry-After 退避即可；<b>推翻 11-30 的 Mistral 结论</b>（12-01 起免费档不含 API 用量，已禁用）；<b>纠正「Gemini 只有 Hydrogen 免费」</b>（12-01 免费名单 15 个，Carbon/Argon/Neon 仍排除）；GLM-4-Flash-250414 确认仍在免费清单；千帆 11-23 退役名单不含 Speed/Lite；Spark Lite 免费包 200 万 Token / 1 年；补录 11 月底集中到期项。详见仓库《免费AI清单三次复核说明.md》。</p>
     <p>云端 AI 填完点一下 Key 框外面的地方，会用纯文本消息发一句极短的「ping」确认地址、模型、凭证和代理都能用，并校验模型确实返回了内容；本机模型此刻可能还没装好，向导阶段跳过这步检查，由安装程序自动部署后再验证。装好后在「启动 QQBotAI」→「改 AI 设置」里随时能换模型或改代理。</p>`,
   doubao: `<ol>
     <li>打开 <a href="https://www.volcengine.com/" target="_blank">volcengine.com</a> 注册，做<b>个人实名认证</b>（必须）。</li>
@@ -487,6 +497,13 @@ function pageKeys(repair = false, returnTo = null) {
   const model0 = S.info.ai_model || p0.model || "";
   const proxy0 = S.info.ai_proxy || "";
   const vision0 = !!S.info.vision;
+  const insecure0 = !!S.info.ai_insecure_tls;
+  const vh = S.info.vision_handoff || {};
+  const vch = S.info.vision_choices || { local: [], cloud: [] };
+  const opts = (list, sel) => (list || []).map(x =>
+    `<option value="${esc(x.id)}" ${x.id === sel ? "selected" : ""}>${esc(x.label)}</option>`).join("");
+  const vhLocal = opts(vch.local, vh.local_preset || "local_qwen3_vl_8b_instruct");
+  const vhCloud = opts(vch.cloud, vh.cloud_preset || "zhipu_vl");
   const tierOf = p => p.tier || (p.region === "local" ? "local" : "paid");
   const isAccount = p => p.auth_mode === "account";
   const baseGroups = [
@@ -544,6 +561,7 @@ function pageKeys(repair = false, returnTo = null) {
       <input id="ai_proxy" type="text" value="${esc(proxy0)}" spellcheck="false" autocomplete="off" placeholder="留空直连，或填 10808 / http://127.0.0.1:10808">
       <small class="field-hint">只影响她发给 AI 的请求；QQ 登录和本机 Ollama / LM Studio 不走代理。构建脚本下载资源仍默认 10808。</small></label>
     <label class="option-toggle"><span><strong>这个模型需要看图</strong><small>默认不勾，只有视觉模型才勾；勾了会按多模态结构发正文，工具调用仍保留，但纯文本模型反而收不到内容</small></span><input type="checkbox" id="ai_vision" ${vision0 ? "checked" : ""}></label>
+    <label class="option-toggle"><span><strong>接口用了自签 HTTPS 证书（默认关）</strong><small>运营商 / 内网网关常见：命令行 <code>curl -k</code> 能通、这里却报「连不上」或「证书不被信任」时勾上。本包会单独信任那一张网关证书（不关闭全局证书校验），只对你自己填的这个接口生效；公网正规服务别勾</small></span><input type="checkbox" id="ai_insecure_tls" ${insecure0 ? "checked" : ""}></label>
     <label class="option-toggle"><span><strong>让模型自己挑表情包（默认关）</strong><small>开启后能调用 send_meme 智能选图，但工具结果会让 AstrBot 再生成一条，QQ 上常表现为同一句回复发两遍，本地模型还要多跑一轮。表情包素材默认不安装（见下方「更多能力」），开启安装后才按概率被动发图；定时提醒 / 改签名工具不受影响</small></span><input type="checkbox" id="meme_llm" ${S.info.meme_llm === true ? "checked" : ""}></label>
     <details class="help"><summary>怎么填？（接任意 AI / 本地小模型 / 免费层推荐）</summary>${HELP.ai}</details>
     <div class="msg" id="m-ai"></div>
@@ -561,6 +579,20 @@ function pageKeys(repair = false, returnTo = null) {
         </div>
         <label class="option-toggle"><span><strong>同一段对话粘在同一个模型上</strong><small>推荐开：主模型恢复后只让新对话切回去，正在聊的这段不跳变</small></span><input type="checkbox" id="l3_sticky" ${S.info.smart_quota_router?.sticky_session !== false ? "checked" : ""}></label>
         <div class="note">网关只绑 127.0.0.1，不写注册表 / 启动文件夹 / 计划任务。暂停聊天、改设置、退出时随其它服务一起停掉。即使网关没起来，AstrBot 仍会按上面的 L1 顺序直接连真实上游（不会「多装一个进程反而全崩」）。</div>
+      </div>
+      <label class="option-toggle"><span><strong>带图自动接管（B 为主 · A 兜底，默认关）</strong><small>发给不识图的主模型会报错。开启后：<b>纯文字照旧全走云端主模型，本机零占用</b>；只有真发了图片，才按需拉起本地看图模型<b>整轮直接作答</b>（不做图片转述，公式和版面不会丢），答完静置一会儿自动卸载显存。本地没起 / 没装权重时，自动改走云端看图模型。开启会自动一并打开上面的 L3 网关</small></span><input type="checkbox" id="vh_enable" ${vh.enable === true ? "checked" : ""}></label>
+      <div class="option-fields" id="vh-fields" ${vh.enable === true ? "" : "hidden"}>
+        <div class="grid2">
+          <label class="field"><span>本地看图模型（收到图片才加载）</span><select id="vh_local" spellcheck="false">${vhLocal}</select></label>
+          <label class="field"><span>答完多久卸载显存（秒）</span><input id="vh_idle" type="text" value="${esc(String(vh.idle_unload_seconds || 60))}" spellcheck="false" autocomplete="off" placeholder="60"></label>
+        </div>
+        <div class="msg">实测 8B VL Instruct 答高数题很准，但它一加载就占满显卡；这里只在你发图时才让它跑，平时保持云端主模型、显卡闲着。8G 显存可选 4B / 2B 档。</div>
+        <label class="option-toggle"><span><strong>本地没起时走云端看图模型（A 兜底）</strong><small>若你已在上面「备用模型」里加过任意一条支持看图的云端模型，会优先用它；一条都没有时，才用下面这个预设兜底。关掉后本地不可用时带图会提示「没有可用模型」</small></span><input type="checkbox" id="vh_cloud" ${vh.cloud_fallback !== false ? "checked" : ""}></label>
+        <div class="grid2">
+          <label class="field"><span>云端看图兜底预设</span><select id="vh_cloud_preset" spellcheck="false">${vhCloud}</select></label>
+          <label class="field"><span>它的 API Key <em class="badge" id="b-vision_cloud_key">${vh.cloud_key_saved ? "已保存" : ""}</em></span><input id="vision_cloud_key" type="password" spellcheck="false" autocomplete="off" placeholder="留空表示沿用已保存的"></label>
+        </div>
+        <div class="note">不写开机自启动：网关和按需的 Ollama 只在点「让她上线」之后才可能出现；点「暂停聊天」会一并卸载权重、停掉本项目自己起的 Ollama（你自己托盘里的不碰）。图片全程留在本机（走云端兜底时除外）。</div>
       </div>
     </section>
     <section class="option-card" id="account-card" hidden>
@@ -721,11 +753,29 @@ function pageKeys(repair = false, returnTo = null) {
      Number(val("l3_attempts")) <= 20);
   if (l3Enable) l3Enable.onchange = () => {
     if (l3Fields) l3Fields.hidden = !l3Enable.checked;
+    // 带图接管必须靠网关做能力路由，L3 关掉时不允许只开 B。
+    if (!l3Enable.checked && $("#vh_enable") && $("#vh_enable").checked) {
+      $("#vh_enable").checked = false;
+      const vb = $("#vh-fields"); if (vb) vb.hidden = true;
+    }
     refresh();
   };
   ["l3_port", "l3_attempts"].forEach(id => {
     if ($("#" + id)) $("#" + id).oninput = () => refresh();
   });
+  const vhEnable = $("#vh_enable"), vhFields = $("#vh-fields");
+  const vhReady = () => !vhEnable || !vhEnable.checked ||
+    (/^\d{1,4}$/.test(val("vh_idle")) && Number(val("vh_idle")) >= 10 &&
+     Number(val("vh_idle")) <= 3600);
+  if (vhEnable) vhEnable.onchange = () => {
+    if (vhFields) vhFields.hidden = !vhEnable.checked;
+    if (vhEnable.checked && l3Enable && !l3Enable.checked) {
+      l3Enable.checked = true;
+      if (l3Fields) l3Fields.hidden = false;
+    }
+    refresh();
+  };
+  if ($("#vh_idle")) $("#vh_idle").oninput = () => refresh();
   if (routeAdd) routeAdd.onclick = () => {
     if (routeData.length >= maxRoutes) return;
     const used = new Set(routeData.map(r => r.id));
@@ -766,11 +816,12 @@ function pageKeys(repair = false, returnTo = null) {
     if (!aiReady()) markAi("接口地址要写成 http:// 或 https:// 开头的完整地址，模型名也要填；代理填端口（如 10808）或 http:// 开头的完整地址。", true);
     else if (!routesReady()) markAi("备用模型还没填完：每条都要有接口地址、模型名，以及 API Key（本机服务可留空、已保存的留空即可）。不需要就点 ✕ 删掉。", true);
     else if (!l3Ready()) markAi("智能额度路由：本机网关端口要填 1024–65535，尝试次数填 1–20。", true);
+    else if (!vhReady()) markAi("带图接管：答完卸载显存的秒数要填 10–3600。", true);
     else if (aiEl("m-ai")?.className?.includes("bad")) markAi("");
     const acc = isAccount(currentPreset());
     const accOk = !acc || state.account || blankOk("ai_account_credential") || S.info.bridge_saved === true;
     const okAi = aiReady() && (acc ? accOk : (state.deepseek || blankOk("deepseek") || !needKey()));
-    $("#go").disabled = !state.owner_qq || !okAi || !routesReady() || !l3Ready() ||
+    $("#go").disabled = !state.owner_qq || !okAi || !routesReady() || !l3Ready() || !vhReady() ||
       ($("#memory_enabled").checked && !(state.siliconflow || blankOk("siliconflow"))) ||
       ($("#voice_enabled").checked && !(state.doubao || (blankOk("app_id") && blankOk("token")))) ||
       (official && !((/^\d+$/.test($("#official_appid").value.trim()) || blankOk("official_appid")) &&
@@ -797,6 +848,7 @@ function pageKeys(repair = false, returnTo = null) {
                ai_model: val("ai_model") || model0,
                ai_proxy: val("ai_proxy"),
                vision: aiEl("ai_vision") ? aiEl("ai_vision").checked : false,
+               ai_insecure_tls: aiEl("ai_insecure_tls") ? aiEl("ai_insecure_tls").checked : false,
                allow_empty_key: !needKey() };
     } else if (field === "doubao") {
       body = { field, app_id: val("app_id"), token: val("token") };
@@ -893,6 +945,11 @@ function pageKeys(repair = false, returnTo = null) {
   if (aiEl("ai_vision")) aiEl("ai_vision").onchange = () => {
     state.deepseek = false; setBadge("deepseek", "", ""); refresh();
   };
+  if (aiEl("ai_insecure_tls")) aiEl("ai_insecure_tls").onchange = () => {
+    // 换证书策略等于换了一条网络链路，旧的「已验证」必须作废；填了 Key 就直接复检。
+    state.deepseek = false; setBadge("deepseek", "", "");
+    if (val("deepseek")) check("deepseek"); else refresh();
+  };
   if ($("#install_memes")) $("#install_memes").onchange = () => {
     const box = $("#memes-fields");
     if (box) box.hidden = !$("#install_memes").checked;
@@ -921,6 +978,7 @@ function pageKeys(repair = false, returnTo = null) {
       ai_preset: aiEl("ai_preset") ? aiEl("ai_preset").value : cur,
       ai_base_url: val("ai_base_url") || base0, ai_model: val("ai_model") || model0,
       ai_proxy: val("ai_proxy"), vision: aiEl("ai_vision") ? aiEl("ai_vision").checked : false,
+      ai_insecure_tls: aiEl("ai_insecure_tls") ? aiEl("ai_insecure_tls").checked : false,
       meme_llm: aiEl("meme_llm") ? aiEl("meme_llm").checked : false,
       install_memes: $("#install_memes") ? $("#install_memes").checked : false,
       ai_account_credential: val("ai_account_credential"), account_label: val("account_label"),
@@ -934,6 +992,14 @@ function pageKeys(repair = false, returnTo = null) {
         sticky_session: $("#l3_sticky") ? $("#l3_sticky").checked : true,
         probe_max_tokens: 8,
         stream_first_chunk_timeout_ms: 500 },
+      vision_handoff: {
+        enable: $("#vh_enable") ? $("#vh_enable").checked : false,
+        local_preset: aiEl("vh_local") ? aiEl("vh_local").value : "local_qwen3_vl_8b_instruct",
+        idle_unload_seconds: Number(val("vh_idle") || 60),
+        cloud_fallback: $("#vh_cloud") ? $("#vh_cloud").checked : true,
+        cloud_preset: aiEl("vh_cloud_preset") ? aiEl("vh_cloud_preset").value : "zhipu_vl",
+        cloud_base_url: "", cloud_model: "", cloud_proxy: "" },
+      vision_cloud_key: val("vision_cloud_key"),
       memory: $("#memory_enabled").checked ? "2" : "0", voice: $("#voice_enabled").checked ? "3" : "0" });
     if (r.ok) {
       S.info = await api("/api/info");
@@ -1534,6 +1600,7 @@ async function pageStatus() {
       <div class="note" id="lmrel" hidden>本地模型已暂停，显存已释放。点「让她上线」会重新启用。</div>
       <div class="note" id="router-hint" hidden></div>
       <p>「暂停聊天」会停掉机器人，并一起卸载本地模型、停掉智能路由网关、释放显存（打游戏更省心），本窗口保留；「全部停止并退出」还会关掉控制程序。本包不写注册表启动项、启动文件夹或计划任务，电脑重启后不会自己跑起来。</p>
+      <div class="msg">当前实际调用的 AI：<b>${esc(S.info.ai_model || "")}</b>　接口：${esc(S.info.ai_base_url || "")}。<br>AstrBot 后台「模型提供商」下拉里显示的 <code>deepseek/deepseek-flash</code> 是本包为兼容旧安装保留的<b>内部 ID</b>，不是实际模型；换过服务商后也仍是这个名字，以这里显示的模型名为准。</div>
       <div class="acts"><button class="primary big" id="up" disabled>让她上线</button><button class="big" id="down" disabled>暂停聊天</button><button id="quit">全部停止并退出</button></div></div>
     <div id="sqr" hidden>${qrBlock()}</div>
     <div id="serr" class="msg bad" role="alert"></div>
@@ -1665,10 +1732,15 @@ async function pageStatus() {
         if (rs.enabled) {
           const pools = (rs.summary && rs.summary.pools) || [];
           const unavailable = pools.filter(p => p.state && p.state !== "ACTIVE");
-          routerHint.innerHTML = rs.ok
+          const vh = rs.vision_handoff || {};
+          const vhNote = vh.enable
+            ? `<br>带图自动接管已开启：纯文字全走云端主模型，发图才按需加载本地看图模型，答完 ${esc(String(vh.idle_unload_seconds || 60))} 秒自动卸载显存` +
+              (vh.cloud_fallback ? "；本地不可用时走云端看图兜底" : "")
+            : "";
+          routerHint.innerHTML = (rs.ok
             ? `智能额度路由（L3）运行中 · 端口 ${esc(String(rs.port))} · ${pools.length} 个额度池` +
               (unavailable.length ? ` · <b>${unavailable.length} 个暂不可用</b>（会自动切到其它模型）` : " · 全部可用")
-            : `智能额度路由（L3）已开启但网关没响应（端口 ${esc(String(rs.port))}）；AstrBot 仍会按备用模型顺序直连，不影响聊天。点「让她上线」可重新拉起。`;
+            : `智能额度路由（L3）已开启但网关没响应（端口 ${esc(String(rs.port))}）；AstrBot 仍会按备用模型顺序直连，不影响聊天。点「让她上线」可重新拉起。`) + vhNote;
         }
       }
       $("#serr").textContent = actionError || s.error || s.connection_error || "";

@@ -25,6 +25,7 @@ import protocol_adapter
 import quota_ledger
 import route_select
 import safe_logging
+import vision_handoff
 
 DEFAULT_PORT = 8318
 DIR_NAME = "ai_router"
@@ -196,6 +197,9 @@ class Router:
         # 明文 Key 只在进程内存里；每次 handle_chat 都会调 load_candidates，
         # 顺手把脱敏表缓存下来，日志不再为写一行字反复读 state.json + DPAPI 解密。
         self._secrets: list[str] = []
+        # 带图按需视觉接管：配置缓 5 秒，避免每个请求都解密一次 state.json。
+        self._vision_cache: tuple[float, dict, str] | None = None
+        self.idle_releaser = None
 
     def load_candidates(self) -> list[dict]:
         out = load_candidates(self.root)
@@ -207,8 +211,11 @@ class Router:
         if candidates is not None:
             self._secrets = [str(r.get("key") or "") for r in candidates
                              if str(r.get("key") or "") not in ("", "ollama", "router")]
-        safe_logging.append_log(self.root / "logs" / "ai_router.log", msg,
-                                secrets=self._secrets, root=self.root)
+        try:
+            safe_logging.append_log(self.root / "logs" / "ai_router.log", msg,
+                                    secrets=self._secrets, root=self.root)
+        except Exception:
+            pass  # 日志写不进去（权限/依赖缺失）不能让一次聊天变成 500
 
     def opener(self, route: dict):
         proxy = str(route.get("proxy") or "")
@@ -263,6 +270,48 @@ class Router:
             self.log(f"[L3] 半开探测 {route.get('id')} {route.get('preset')}/{route.get('model')}：{msg}", candidates)
         return earliest
 
+    def _vision_config(self) -> tuple[dict, str]:
+        """读 state 里的视觉接管开关与云端兜底 Key；读不到就按「默认关」处理。
+
+        Linux 沙盒 / 旧安装没有 store 或没有这个字段时，绝不能让网关起不来。
+        """
+        now = time.time()
+        if self._vision_cache and now - self._vision_cache[0] < 5:
+            return self._vision_cache[1], self._vision_cache[2]
+        cfg, key = vision_handoff.default_config(), ""
+        try:
+            from store import State
+            st = State.load(self.root)
+            cfg = vision_handoff.config_from_state(st.data)
+            try:
+                key = st.get_secret(vision_handoff.SECRET_NAME) or ""
+            except (ValueError, OSError):
+                key = ""
+        except Exception:
+            pass
+        self._vision_cache = (now, cfg, key)
+        return cfg, key
+
+    def candidates_for_chat(self, body: dict) -> tuple[list[dict], bool, bool]:
+        """返回 (候选, 是否强制本地优先, 是否发生过视觉接管)。
+
+        纯文字请求原样返回主模型 + 备用 —— 不碰本地模型、不占显存。
+        只有真带 image_url 块且开关打开，才按需唤醒本地 VL 并插到最前；
+        本地起不来就只留云端识图备用（A 兜底）。
+        """
+        base = self.load_candidates()
+        if not route_select.capabilities_from_body(body).get("images"):
+            return base, False, False
+        cfg, cloud_key = self._vision_config()
+        if not cfg.get("enable"):
+            return base, False, False
+        head, tail, hint = vision_handoff.prepare(
+            cfg, base, self.root, cloud_key=cloud_key,
+            log=lambda m: self.log("[看图] " + m, base))
+        if hint:
+            self.log("[看图] " + hint, base)
+        return head + base + tail, bool(head), bool(head or tail)
+
     def public_error(self, message: str, *, status: int = 503, error_class: str = "",
                      earliest: float = 0, details: list[dict] | None = None) -> tuple[int, dict]:
         return status, {"error": {"message": message, "type": "ai_router_error",
@@ -272,7 +321,16 @@ class Router:
 
     def handle_chat(self, body: dict, headers) -> tuple[int, dict | None, object | None]:
         """返回 (HTTP 状态, 普通 JSON 响应, 流式迭代器)。流式分支返回 (200, None, iterator)。"""
-        candidates = self.load_candidates()
+        candidates, prefer_first, injected = self.candidates_for_chat(body)
+        try:
+            return self._handle_chat_impl(body, headers, candidates, prefer_first)
+        finally:
+            # 带图请求无论成功失败都要刷新空闲计时：答完静置一段时间就卸载显存。
+            if injected and self.idle_releaser is not None:
+                self.idle_releaser.note_used()
+
+    def _handle_chat_impl(self, body: dict, headers, candidates: list[dict],
+                          prefer_first: bool) -> tuple[int, dict | None, object | None]:
         earliest = self.refresh_due(candidates)
         stream = bool(body.get("stream"))
         max_attempts = int(self.cfg.get("max_upstream_attempts") or 6)
@@ -282,7 +340,8 @@ class Router:
 
         for _ in range(max_attempts):
             route, diag = route_select.select(candidates, body, self.ledger, headers,
-                                              exclude=exclude)
+                                              exclude=exclude,
+                                              prefer_first=prefer_first)
             if not route:
                 msg = "今日可用额度都用完了" if earliest else "没有满足能力且可用的模型"
                 if earliest:
@@ -300,7 +359,7 @@ class Router:
                     # 关键：先取第一块，额度错误还没吐给用户，可以无痕换池。
                     first = next(it)
                     self.ledger.note_success(route, hd)
-                    if self.cfg.get("sticky_session", True):
+                    if self.cfg.get("sticky_session", True) and not prefer_first:
                         self.ledger.set_sticky(diag.get("session_id", ""), rid)
                     return 200, None, (first, it, route)
                 with self.request(route, body, stream=False) as r:
@@ -314,7 +373,7 @@ class Router:
                 data = json.loads(raw.decode("utf-8", "replace"))
                 payload = protocol_adapter.response_to_openai(route, data)
                 self.ledger.note_success(route, hd)
-                if self.cfg.get("sticky_session", True):
+                if self.cfg.get("sticky_session", True) and not prefer_first:
                     self.ledger.set_sticky(diag.get("session_id", ""), rid)
                 return 200, payload, None
             except StopIteration:
@@ -392,8 +451,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/status":
             candidates = self.router.load_candidates()
             summary = self.router.ledger.summary(candidates)
+            vcfg, _ = self.router._vision_config()
+            vision = {"enable": bool(vcfg.get("enable")),
+                      "local_preset": vcfg.get("local_preset"),
+                      "idle_unload_seconds": vcfg.get("idle_unload_seconds"),
+                      "cloud_fallback": bool(vcfg.get("cloud_fallback")),
+                      "service_owned": bool(vision_handoff.read_pid(self.router.root))}
             return self._send_json(200, {"ok": True, "port": self.router.port,
                                          "enabled": True, "summary": summary,
+                                         "vision_handoff": vision,
                                          "routes": [{k: r.get(k) for k in
                                                      ("id", "label", "preset", "model", "quota_scope", "reset_rule")}
                                                     for r in candidates]})
@@ -453,11 +519,21 @@ def main() -> None:
     marker = pid_path(root)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(str(os.getpid()), encoding="ascii")
+    # 空闲卸载器随网关一起存在：网关只在用户点「让她上线」后才被拉起，
+    # 所以纯文字聊天时它什么也不做，也不会有任何开机自启动。
+    vcfg, _ = httpd.router._vision_config()
+    idle = None
+    if vcfg.get("enable"):
+        idle = vision_handoff.IdleReleaser(root, vcfg, log=print)
+        httpd.router.idle_releaser = idle
+        idle.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if idle is not None:
+            idle.stop()
         # 只删自己写的那份：PID 被复用、或另一个网关已经接管时别误删别人的标记
         try:
             if marker.read_text(encoding="ascii").strip() == str(os.getpid()):

@@ -39,11 +39,28 @@ pricing 与 rate-limits 两页复核；本模块不替厂商编造未公布的�
   - 仍缺一手佐证（保留原文但标注）：Mistral 10/07 改版日期、
     Anthropic 订阅额度、Gemini 4 非 Hydrogen 档、Together Free 端点、
     HF $0.10/月、阶跃星辰 Step Plan、OpenAI $5 赠金是否取消。
+
+三次复核（2026-12-02，见《免费AI清单三次复核说明.md》）
+----------------------------------------------------------
+起因：用户实测 GLM-4.7-Flash 与 GLM-4.6V-Flash 连续 429，怀疑免费层已失效。
+  - **智谱两个免费模型均未下线、仍 0 元**：2026-12-01 官方定价页免费清单
+    （文本 4.7-Flash / GLM-4-Flash-250414 / GLM-Z1-Flash，视觉 4.6V-Flash /
+    GLM-4V-Flash / 4.1V-Thinking-Flash）仍在列。429 是限流/过载，不是额度耗尽：
+    官方错误码表 1302 账户速率限制、1305 模型访问量过大、1308/1310 周期上限、
+    1113 欠费也返回 429。官方未公布免费档并发数值，以控制台「速率限制」为准。
+  - 修正：Mistral Free mode 自 2026-12-01 起**不含任何免费月度 API 用量**
+    （多来源一致，官方 tier 页本轮未能直连），从 permanent 降为 expired/disabled；
+    Gemini 免费层不止 Hydrogen 一档（12-01 名单 15 个免费模型，
+    Carbon/Argon/Neon 仍排除）；GLM-4-Flash-250414 确认仍在免费清单；
+    千帆 11-23 退役名单不含 ERNIE-Speed/Lite（长期免费档 QPS 50）；
+    Spark Lite 是「0 元单价 + 个人免费包 200 万 Token / 1 年 / QPS 2」。
+  - 新增 12-01 前后到期项：Fireworks Glimmer 免费微调、智谱 AutoClaw 1 亿 Token、
+    Gemini 4 Carbon 首发优惠、Novita / Maritaca / Inference.net 免费档。
 """
 
 from __future__ import annotations
 
-VERIFIED = "2026-11-30"
+VERIFIED = "2026-12-02"
 TIERS = ("permanent", "grant", "trial", "expired", "paid", "custom", "local")
 
 # ---------------------------------------------------------------------------
@@ -107,8 +124,9 @@ SCOPE_LABEL = {
 }
 
 # 所有云端预设共用的一句时效提示
-MODEL_NOTE = ("模型名 / 额度按 2026-11-30 核实清单填写；免费政策变动通常不发公告，"
-              "接入当天请回官方 pricing 与 rate-limits 两页复核")
+MODEL_NOTE = ("模型名 / 额度按 2026-12-02 三次复核填写；免费政策变动通常不发公告，"
+              "接入当天请回官方 pricing 与 rate-limits 两页复核。"
+              "标 0 元不等于不限流：429 先看业务错误码再判断是否换服务商")
 
 # ---------------------------------------------------------------------------
 # 已有预设的选型修正
@@ -121,17 +139,25 @@ PATCHES: dict[str, dict] = {
         "caveat": "官方定价页只有按量计费与时段折扣，无赠额、无免费层；旧教程里的『免费额度』已不成立",
     },
     "zhipu": {
-        "label": "智谱 GLM-4.7-Flash（长期免费 · 200K）",
+        "label": "智谱 GLM-4.7-Flash（长期免费 · 200K · 高峰易 429）",
         "model": "glm-4.7-flash",
         "tier": "permanent",
-        "free": "输入 / 输出 / 缓存三项全免费，定价页无到期日；并发以控制台『速率限制』为准",
+        "free": "输入 / 输出 / 缓存三项全免费，定价页无到期日；**免费档并发数值官方未公布**，以控制台『速率限制』为准",
         "context": "200K 总上下文",
         "tools": True, "vision": False, "structured": True,
-        "caveat": "GLM-4.5-Flash 已于 2026-01-30 下线、请求自动路由到 4.7-Flash；"
-                  "**GLM-4-Flash-250414 在 2026-11 零费率清单中仍列为免费，是否同步下线待核实（本次未取得一手佐证）**；"
+        "caveat": "**2026-12-02 三次复核：仍免费、未下线，429 不是额度用完也不是 Key 错**。"
+                  "官方错误码表：1302 账户速率限制、1305 该模型当前访问量过大、"
+                  "1308/1310 周期使用上限、1113 账户欠费——这四种都返回 HTTP 429，"
+                  "处理方式是按 Retry-After 退避 / 降并发，不是换 Key 或删预设。"
+                  "第三方 2026-09 实测短问答 5 次 4 次 429，属免费档拥挤的间歇性限流。"
+                  "2026-12-01 官方免费清单：文本 4.7-Flash / GLM-4-Flash-250414 / GLM-Z1-Flash，"
+                  "4.5-Flash 已移出、GLM-4V-Flash 重新标免费；**GLM-4-Flash-250414 确认仍在列**"
+                  "（同一 Key 同时段第三方实测 4 次全正常，可作为 4.7-Flash 拥堵时的备用）。"
                   "官方定价页明示调用 API 不强制实名，但 CNESA 2026-11-21 周报写『需实名、约 30 QPS』，"
-                  "实名口径有分歧，以控制台当日为准；免费档允许商用但不承诺 SLA；不识图",
-        "alt": "需要看图改选「智谱 GLM-4.6V-Flash」",
+                  "实名口径有分歧，以控制台当日为准；GLM-4-Flash-250414 的具体模型编码待核实，以控制台模型广场为准；"
+                  "免费档允许商用但不承诺 SLA；不识图",
+        "alt": "需要看图改选「智谱 GLM-4.6V-Flash」；持续 429 时改用 GLM-4-Flash-250414"
+               "（模型编码以控制台模型广场为准），或把 Groq / OpenRouter 排进 L1/L3 备用列表自动接力",
     },
     "siliconflow": {
         # 2026-11-30 二次复核修正：原写法「免费 LLM 列表内模型免费」已过时。
@@ -204,16 +230,21 @@ PATCHES: dict[str, dict] = {
         "alt": "要识图改选「Groq · qwen3.8-27b」",
     },
     "gemini": {
-        "label": "Google Gemini 4 Hydrogen（唯一免费层）",
+        "label": "Google Gemini 免费层（Hydrogen / 3.x Flash 等）",
         "model": "gemini-4-hydrogen",
         "tier": "permanent",
         "free": "免费层按项目限流，RPD 太平洋零点重置；具体数值官方未固定公布，需进 AI Studio 项目页看实时额度",
         "context": "1M（输入+输出统一上限 1,048,576 token，单次前台片段最多输出 65,536）",
         "tools": True, "vision": True, "structured": True,
-        "caveat": "Gemini 4 系列里 **只有 Hydrogen 一档有免费层**，Carbon / Argon / Neon 均标 "
-                  "not available on the Free tier，照旧教程写模型名会直接吃 429；"
+        "caveat": "**2026-12-02 三次复核更正：Hydrogen 不是唯一免费型号**。12-01 周报确认 Hydrogen 与 "
+                  "Gemini 3.8 / 3.6 / 3.5 Flash-Lite、2.5 Pro 同享 AI Studio 免费层；第三方免费名单"
+                  "当日在列 15 个（含 gemini-2.5-flash、gemini-3.5-flash-lite、gemma-4-26b-a4b-it），"
+                  "**Carbon / Argon / Neon 仍明确不在免费层**，照旧教程写这三个会直接吃 429。"
+                  "注意名单来源冲突：12-01 周报写 Hydrogen 免费层有效，第三方 15 个名单里未列出 Hydrogen，"
+                  "接入前请在 AI Studio 确认；若报 404 / 额度错，改填 gemini-2.5-flash 或 gemini-3.5-flash-lite。"
                   "免绑卡但部分项目需验证；**免费层数据会被用于改进 Google 产品**，不要传敏感文档或个人信息；"
                   "官方原话『指定速率限制不保证，实际容量可能变化』",
+        "alt": "Hydrogen 不可用时改填 gemini-2.5-flash / gemini-3.5-flash-lite（12-01 免费名单在列）",
     },
     "cloudflare": {
         "tier": "permanent",
@@ -224,16 +255,21 @@ PATCHES: dict[str, dict] = {
                   "Base URL 里的 ACCOUNT_ID 要替换成自己的",
     },
     "mistral": {
-        "tier": "permanent",
-        "free": "默认 Free mode，官方称『限额最低，用于评估与原型』；具体 RPS / 月 token 不再公布，以后台 Limits 页为准",
+        # 2026-12-02 三次复核推翻 11-30 的「Free mode 仍可用」结论：
+        # 12-01 三个独立来源一致写「免费档不再含任何免费月度 API 用量」，
+        # 免费额度只给 Vibe / Studio 自家产品里用。官方 tier 页本轮被安全审核拦、
+        # 未能直连复核，故写明证据边界，但仍禁用——选了也调不通 API。
+        "tier": "expired", "disabled": True,
+        "free": "**2026-12-01 起免费档不含任何免费月度 API 用量**；免费额度只用于 Vibe / Studio 自家产品",
         "context": "128K–256K 总上下文（随模型）",
         "tools": True, "vision": True, "structured": True,
-        "caveat": "**更正旧说法**：Free mode 仍在、免绑卡，但 2026-10-07 定价页静默删掉『每月 $10 免费额度』"
-                  "那一行且未发公告，改为不公布数字的动态限流——可用但不可规划容量；"
-                  "Pixtral 等视觉款支持识图；预览版模型输入可能用于训练（不受训练退出开关保护）。"
-                  "**二次复核注**：2026-11 第三方汇总只说『网上常见的 1 RPS / 500K TPM / 每月 10 亿 Token 属历史社区报告，"
-                  "不是当前额度保证』，方向与清单一致，但 2026-10-07 这个具体日期与『每月 $10』原表述"
-                  "本次未取得 Mistral 官方一手佐证，别把它当确定事实",
+        "caveat": "**三次复核更正（推翻 11-30 结论）**：2026-12-01 起 Mistral 把每月额度拆成"
+                  "『自家产品内使用』与『第三方编码工具 / harness 调用』两笔独立账，"
+                  "免费档不含任何免费月度 API 用量；12-01 多家汇总均写 Free mode = no API usage。"
+                  "8 月那批『Experiment 计划覆盖全系模型 API、免绑卡』的教程已过时。"
+                  "官方 docs.mistral.ai tier 页本轮未能直连复核、**未取得 Mistral 官方一手佐证**，结论按多来源一致性判定；"
+                  "若你账号后台仍显示 API 免费额度，以控制台当日显示为准再手动启用本预设",
+        "alt": "改选 Groq / OpenRouter :free / Gemini 免费层（都仍有可调用的免费 API）",
     },
     "sambanova": {
         "tier": "permanent",
@@ -319,14 +355,20 @@ _EXTRA_COMMON = {
 EXTRA: list[dict] = [
     # ---- 国内长期免费 ----
     {
-        "id": "zhipu_vl", "label": "智谱 GLM-4.6V-Flash（长期免费 · 可看图）",
+        "id": "zhipu_vl", "label": "智谱 GLM-4.6V-Flash（长期免费 · 可看图 · 高峰易 429）",
         "provider": "openai", "region": "cn", "tier": "permanent",
         "base_url": "https://open.bigmodel.cn/api/paas/v4", "model": "glm-4.6v-flash",
         "key_hint": "API Key", "help": "https://bigmodel.cn/",
-        "free": "输入 / 输出 / 缓存三项全免费，定价页无到期日",
+        "free": "输入 / 输出 / 缓存三项全免费，定价页无到期日；免费档并发数值官方未公布",
         "context": "未查到（同系 GLM-4.7 为 200K）",
         "vision": True, "tools": True, "structured": True,
         "caveat": "选中会自动勾『这个模型需要看图』；纯文本模型千万别勾。"
+                  "**2026-12-02 三次复核：仍免费、未下线，429 是限流不是失效**——"
+                  "官方错误码 1305（模型访问量过大）/ 1302（速率限制）/ 1308/1310（周期上限）/ 1113（欠费）"
+                  "都返回 429，按 Retry-After 退避即可，不要换 Key 或删预设。"
+                  "2026-12-01 官方免费清单还含 GLM-4V-Flash、GLM-4.1V-Thinking-Flash 两款视觉免费模型。"
+                  "**作为『带图自动接管』的云端 A 兜底时别只配这一条**：高峰限流会让兜底也失败，"
+                  "建议再在备用列表加一条 Groq qwen3.8-27b，或直接用本地 VL（B 档）作答。"
                   "官方明示调用 API 不强制实名；免费档不承诺 SLA",
     },
     {
@@ -339,23 +381,26 @@ EXTRA: list[dict] = [
         "endpoint_unverified": True,
         "caveat": "**必须实名**（个人 / 企业）；Speed / Lite 支持工具调用，VL 款才识图；"
                   "结构化输出官方未查到。另有 17 款模型各 100 万 Token / 3 个月的②类赠额，别和这个长期免费层混为一谈。"
-                  "**2026-11 复核新增提醒**：CNESA 2026-11-21 周报列『11-23 百度千帆 7 款模型退役』，"
-                  "本次未取得退役名单，接入前务必在控制台确认 ERNIE-Speed-128K 仍在架、端点未变",
+                  "**2026-12-02 三次复核收窄**：11-23 退役的是 OCR（PaddleOCR-VL、DeepSeek-OCR）、"
+                  "图像（Qwen-Image 系列）、多模态（InternVL3-38B）等 7 款，**不含 ERNIE-Speed / Lite**；"
+                  "12-01 资料确认 Speed / Lite 长期免费档仍在、不限总量、靠 QPS 限速（约 50），"
+                  "请求密集会排队或返回限流。接入前仍请在控制台确认在架与端点",
     },
     {
         "id": "spark_lite", "label": "讯飞星火 Spark Lite（0 元 · 短问答）",
         "provider": "openai", "region": "cn", "tier": "permanent",
         "base_url": "https://spark-api-open.xf-yun.com/v1", "model": "Spark Lite",
         "key_hint": "API Key", "help": "https://www.xfyun.cn/",
-        "free": "官网标价 0 元 / 百万 Token，标注『免费模型』；2026-11 第三方口径为 QPS 上限 2、"
-                "个人实名再送 20 万 Token 免费包（企业包额度本次未查到）",
+        "free": "官网标价 0 元 / 百万 Token 长期有效；**个人免费包 200 万 Token / QPS 2 / 有效期 1 年**，"
+                "实名再送 20 万 Token 包（2026-12-01 官方活动页 + 文档口径；企业包额度未查到）",
         "context": "约 8K 总上下文（官方未在定价页写明，待核实）",
         "vision": False, "tools": False, "structured": False,
         "endpoint_unverified": True,
         "caveat": "需实名领免费包；**不识图、不支持 Function Call**（Ultra / Pro 才支持）；"
                   "只适合高频短问答，别拿来跑表情包 / 定时提醒这类工具链。"
                   "**二次复核更正**：原写『个人 20 并发 / 企业 40 并发』与 2026-11 多方口径的 QPS=2 冲突，已改为按 QPS 表述；"
-                  "『约 8K 上下文』仍缺官方定价页佐证，保持待核实",
+                  "**三次复核补正**：『0 元单价』不等于无限量，个人免费包有 200 万 Token 总量与 1 年有效期，"
+                  "到期需重新领；『约 8K 上下文』仍缺官方定价页佐证，保持待核实",
         "alt": "要工具调用改选智谱 GLM-4.7-Flash 或千帆 ERNIE-Speed-128K",
     },
     {
@@ -394,7 +439,11 @@ EXTRA: list[dict] = [
         "free": "与主预设共用 Free Plan：30 RPM / 1K RPD / 8K TPM / 200K TPD（按组织共享）",
         "context": "262K 总上下文", "vision": True, "tools": True, "structured": True,
         "caveat": "Groq 免费计划里**支持识图**的那一款，选中会自动勾看图；"
-                  "免绑卡、免手机；按组织共享配额，多建 Key 不会翻倍",
+                  "免绑卡、免手机；按组织共享配额，多建 Key 不会翻倍。"
+                  "**2026-12-02 三次复核**：11-25 官方 Free Plan 表仍列它（30 RPM / 1K RPD / 8K TPM / 200K TPD），"
+                  "但标注为 **preview / 仅供评估**，与 gpt-oss-120b/20b 的 production 状态不同，"
+                  "Groq 明示 preview 模型可能短期下线；拿它当『带图自动接管』的长期云端兜底时，"
+                  "建议同时保留本地 VL（B 档）或另一条云端识图备用",
     },
     {
         "id": "groq_gptoss20b", "label": "Groq · gpt-oss-20b（免费 · 轻量极速）",
@@ -462,21 +511,26 @@ EXTRA: list[dict] = [
 
 # 清单里其余不单独做预设、但必须写进 HELP 的项（避免用户按旧教程反复试错）
 AVOID_LIST = [
-    ("GitHub Models", "2026-07-30", "整体退役，含存量用户；官方 Blog 记载 7/1 公告退役计划", "Groq / OpenRouter :free / Azure AI Foundry"),
+    ("GitHub Models", "2026-07-30", "整体退役，含存量用户；**GitHub 官方文档已确认**：playground / 模型目录 / 推理 API / BYOK 全部不可用，文档改指 Azure AI Foundry。12-01 个别聚合表仍写『长期有效』，属过时信息，以官方为准", "Groq / OpenRouter :free / Azure AI Foundry"),
     ("Meta Llama API", "2026-07-06", "公共预览结束，返回停用提示", "Groq / OpenRouter 上的 Llama"),
     ("Cerebras 常驻免费层", "2026-08 起", "改『绑卡领 $5、30 天到期』", "Groq 同款 gpt-oss 免费"),
-    # 二次复核：只有 GLM-4.5-Flash 有一手下线佐证；GLM-4-Flash-250414 仍在 2026-11 零费率清单里
-    ("GLM-4.5-Flash", "2026-01-30", "下线，自动路由到 4.7-Flash；GLM-4-Flash-250414 是否同步下线待核实", "直接填 GLM-4.7-Flash"),
+    ("GLM-4.5-Flash", "2026-01-30", "下线，自动路由到 4.7-Flash；**2026-12-01 官方免费清单已不再列出它**。同批的 GLM-4-Flash-250414 三次复核确认仍在免费清单，别一并判死", "直接填 GLM-4.7-Flash；拥堵时可试 GLM-4-Flash-250414"),
     ("Hugging Face 旧 serverless", "2025-07 起", "并入 Providers；『$0.10/月』本次未取得独立佐证", "NVIDIA NIM / Groq"),
     ("Groq Llama 3.1 8B / 3.3 70B", "2026-08-16", "免费档与开发者档下线，模型页改标 Enterprise/Contact Sales", "gpt-oss-20b / qwen3.8-27b"),
-    ("Mistral『每月 $10』", "2026-10-07（清单自述）", "改不公布数字的 Free mode；该日期与旧表述本次未取得官方一手佐证", "可用但不可规划容量"),
+    ("Mistral 免费 API 用量", "2026-12-01", "**三次复核推翻 11-30 结论**：每月额度拆成自家产品与第三方 API 两笔独立账，免费档**不再含任何免费月度 API 用量**；8 月『Experiment 计划含 API』教程已过时。多来源一致，官方 tier 页本轮未能直连复核", "Groq / OpenRouter :free / Gemini 免费层"),
     ("阶跃星辰 Step Plan 免费领取", "2026-11（待核实）", "原写『关闭新增领取通道』，但 2026-11-21 周报未收录该条目，本次无法证实", "以官方活动页当日状态为准"),
     ("硅基流动对话类小模型免费", "2026-11 复核", "对话类 LLM 免费已取消，仅工具类 0 元模型长期免费", "智谱 GLM-4.7-Flash"),
     # 2026-11 下旬新增变动（CNESA 2026-11-21 周报），原清单完全没收录
-    ("百度千帆 7 款模型", "2026-11-23", "周报列退役，名单未公布；用 ERNIE-Speed 前先查控制台", "智谱 GLM-4.7-Flash / 讯飞 Spark Lite"),
+    ("百度千帆 7 款模型", "2026-11-23", "**三次复核收窄**：退役的是 OCR（PaddleOCR-VL / DeepSeek-OCR）、图像（Qwen-Image 系列）、多模态（InternVL3-38B）等，不含 ERNIE-Speed / Lite；Speed / Lite 长期免费档仍在、约 QPS 50", "ERNIE-Speed-128K 可继续用；智谱 GLM-4.7-Flash / 讯飞 Spark Lite"),
     ("阿里云百炼 qwen4-max-preview", "2026-11-25", "预览期结束，勿再写该预览型号", "改 qwen-plus 等在架正式型号"),
     ("PPIO 派欧云 3 款模型", "2026-11-27", "下线", "按控制台在架型号改"),
     ("阿里云百炼 Token Plan 新客首购 5 折", "2026-11-30", "促销活动结束（非免费额度失效）", "按标准赠额口径重新测算"),
+    # 2026-12-01 三次复核新增：11 月底集中到期 / 关闭的免费档
+    ("Fireworks Muse Glimmer 30B SFT 免费微调", "2026-11-30", "UI 与 Serverless Training API 的免费期结束", "按 fireworks.ai/pricing 当期赠额"),
+    ("智谱 AutoClaw 第四周 1 亿 Token", "2026-11-29", "活动额度 23:59 清零，与 GLM-4.7-Flash 常驻免费层不是一回事", "GLM-4.7-Flash / GLM-4.6V-Flash 仍免费"),
+    ("Gemini 4 Carbon 首发优惠价", "2026-11-30", "首发优惠到期；Carbon 本来就不在免费层", "Hydrogen / 2.5 Flash 等免费层型号"),
+    ("Novita Apodex 1.1 Mini 免费", "2026-11-20", "免费标记关闭（12-01 个别汇总表仍列它，按关停口径处理）", "Groq / OpenRouter :free"),
+    ("Maritaca S5-free / Inference.net 免费档", "2026-11-12 ~ 11-20", "两处免费额度到期关闭", "Groq / Cloudflare"),
 ]
 
 GRANT_LIST = [
@@ -490,9 +544,9 @@ GRANT_LIST = [
     ("Cohere", "Trial key 每月 1,000 次 / Chat 20 RPM", "仅评估用"),
     ("Cerebras", "绑卡得 $5 / 30 天到期", "**必须绑卡**，已无常驻免费层"),
     ("Together AI", "新账号赠额 + 少量 Free 端点", "端点随时可能下线"),
-    ("Fireworks AI", "首注赠额（精确值官方页本次未读到，待核实）", "接入前复核 fireworks.ai/pricing"),
+    ("Fireworks AI", "首注赠额（精确值官方页本次未读到，待核实）；**Muse Glimmer 30B SFT 免费微调已于 2026-11-30 结束**", "接入前复核 fireworks.ai/pricing"),
     ("Perplexity API", "部分新账号 $10 / 60 天到期", "Pro 订阅不含 API 额度"),
-    ("OpenAI", "Free 档 $100/月是『用量上限』不是赠金；订阅可领 $100–500/月", "Free/Pro 无订阅额度；$5 新客赠金口径与 2026-11-29 总表冲突，待核"),
+    ("OpenAI", "Free 档 $100/月是『用量上限』不是赠金；订阅可领 $100–500/月", "**12-02 三次复核**：$5 新客赠金仍无一手佐证；11-25 官方公布 12 月起 Chat / Work / Codex 共用一个 token 池、按 token 计量；12-01 汇总称符合条件组织开启数据共享可换每日免费额度（1M tokens/day 量级），**待官方确认**"),
     ("Anthropic", "Max/Team 订阅组织每月 $100–500 额度（本次未独立复核）", "取消订阅即失效"),
     # 二次复核补漏：2026-11 国内周报 / 零费率清单里有、原清单没有的入口
     ("腾讯混元 Lite / TokenHub", "长期免费层 + 新人每模型 100 万 Token（1 年，活动截至 2026-12-31）", "原清单只记赠额、漏了长期免费层；缺可核对端点，暂未做预设"),
@@ -501,6 +555,10 @@ GRANT_LIST = [
     ("硅基流动", "注册赠 14 元代金券；对话类 LLM 免费已取消", "工具类 0 元模型另计；国内站实测 402"),
     ("MiniMax", "新用户 15 元代金券（券面至 2026-12-31）", "需实名、免绑卡，无永久免费模型"),
     ("百川智能 / 小米 MiMo", "注册赠金 / 免费体验额度（具体数值待核实）", "第三方口径，先查官方活动页"),
+    # 三次复核（2026-12-02）新看到的入口：端点 / 政策未核实，一律不做预设
+    ("商汤 SenseNova Token Plan", "公测期 ¥0/月，每 5 小时 1500 次请求；通用积分池 12 万/5 小时、120 万/周，OpenAI 兼容", "**公测免费不等于永久**；端点待核，暂未做预设"),
+    ("中国电信天翼 AI 星辰", "官方首页横幅写 10 亿 Tokens；起止日官方页未标，二手口径 11/27–12/25", "截止日需实调；端点待核，暂未做预设"),
+    ("讯飞 Spark X2.6", "注册领 10 亿 Tokens 开发者权益（2026-11-17 起）", "官方页未写『领取后 31 天有效』，口径冲突需实调"),
 ]
 
 

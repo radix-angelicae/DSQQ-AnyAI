@@ -168,8 +168,17 @@ def classify(status: int, headers: dict | None, body: bytes | str) -> tuple[str,
 
 
 def parse_context_tokens(value) -> int | None:
-    """把 1M / 128K / 8K / 32768 之类粗略转成 token 数；未知返回 None。"""
+    """把 1M / 128K / 8K / 32768 之类粗略转成 token 数；未知返回 None。
+
+    目录里的「未查到（同系 GLM-4.7 为 200K）」「随账号 / 订阅额度」是描述文案，
+    不是上下文上限。以前正则会把型号里的 4.7 抓成 4，再用 4*0.8 去卡请求，
+    把完全能用的识图模型误判成「上下文不够」而踢出候选（A 兜底就是这样失效的）。
+    """
     s = str(value or "").strip().lower().replace(",", "")
+    if any(w in s for w in ("未查到", "待核", "未固定", "未公布", "随模型", "随账号",
+                            "随订阅", "随本地", "随服务", "以厂商", "以控制台",
+                            "未知", "unknown", "varies")):
+        return None
     m = re.search(r"(\d+(?:\.\d+)?)\s*([km]?)", s)
     if not m:
         return None
@@ -263,6 +272,8 @@ class Ledger:
             self.save()
 
     def note_success(self, route: dict, headers: dict | None = None) -> None:
+        if route.get("quota_scope") == "none":
+            return  # 本机按需视觉模型没有额度概念，也不该被半开探测重新加载
         remaining = _header(headers, "x-ratelimit-remaining-requests") or \
             _header(headers, "x-ratelimit-remaining")
         limit = _header(headers, "x-ratelimit-limit-requests") or \
@@ -282,6 +293,8 @@ class Ledger:
     def note_failure(self, route: dict, error_class: str, *, message: str = "",
                      retry_after: float = 0, reset_at: float = 0,
                      now: float | None = None) -> None:
+        if route.get("quota_scope") == "none":
+            return
         now = time.time() if now is None else now
         p = self.pool(route)
         patch = {"last_error_class": error_class, "last_message": message[:200],

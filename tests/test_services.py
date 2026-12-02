@@ -1,14 +1,36 @@
 import base64
+import ctypes
 import hashlib
 import io
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
+# Linux 沙盒里让 Windows 专有模块能导入（与 test_runtime_local_model 一致）。
+if "msvcrt" not in sys.modules:
+    try:
+        import msvcrt  # noqa: F401
+    except ImportError:
+        _msv = types.ModuleType("msvcrt")
+        _msv.locking = lambda *a: None
+        _msv.LK_LOCK, _msv.LK_NBLCK, _msv.LK_UNLCK = 1, 2, 3
+        sys.modules["msvcrt"] = _msv
+if not hasattr(ctypes, "WinDLL"):
+    class _FakeDLL:
+        def __getattr__(self, name):
+            obj = types.SimpleNamespace()
+            setattr(self, name, obj)
+            return obj
+    ctypes.WinDLL = lambda *a, **k: _FakeDLL()
+
 import services
 from store import State
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class _Resp(io.BytesIO):
@@ -422,6 +444,75 @@ class ProcessTest(unittest.TestCase):
         self.assertTrue(services.wait_http("http://x", 0, opener=lambda *a, **k: _Resp(b"")))
         http_err = mock.Mock(side_effect=urllib.error.HTTPError("http://x", 401, "no", {}, io.BytesIO()))
         self.assertTrue(services.wait_http("http://x", 0, opener=http_err))
+
+
+class LoopbackWaitHttpTest(unittest.TestCase):
+    """AstrBot 已监听 dashboard，却因系统代理 / state.pids 滞后被判启动失败。"""
+    def test_loopback_opener_disables_proxy(self):
+        import urllib.request
+        director = services.loopback_opener().__self__
+        # build_opener 对空 ProxyHandler 会直接丢弃该 handler：没有代理处理器
+        # 就 Reads 不到系统代理 / HTTP_PROXY，正是我们要的效果。
+        names = [type(h).__name__ for h in director.handlers]
+        self.assertNotIn("ProxyHandler", names)
+        self.assertIn("HTTPHandler", names)
+
+    def test_default_opener_bypasses_dead_system_proxy_for_loopback(self):
+        import http.server
+        import os
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{httpd.server_address[1]}/"
+            dead = "http://127.0.0.1:1"
+            with mock.patch.dict(os.environ, {
+                    "HTTP_PROXY": dead, "http_proxy": dead,
+                    "HTTPS_PROXY": dead, "https_proxy": dead}):
+                self.assertTrue(services.wait_http(url, 2, interval=0.05))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
+
+    def test_tcp_fallback_accepts_listening_loopback_port(self):
+        import socket
+        import urllib.error
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        try:
+            url = f"http://127.0.0.1:{srv.getsockname()[1]}/"
+            fails = mock.Mock(side_effect=urllib.error.URLError("proxy blocked"))
+            self.assertTrue(services.wait_http(url, 0, opener=fails,
+                                              interval=0, tcp_fallback=True))
+        finally:
+            srv.close()
+
+    def test_tcp_fallback_never_masks_non_loopback_failure(self):
+        import urllib.error
+        fails = mock.Mock(side_effect=urllib.error.URLError("no route"))
+        self.assertFalse(services.wait_http("http://example.invalid", 0,
+                                            opener=fails, interval=0,
+                                            tcp_fallback=True))
+
+    def test_wait_http_source_has_both_guards(self):
+        src = (ROOT / "app" / "services.py").read_text(encoding="utf-8") \
+            if "ROOT" in globals() else (Path(__file__).resolve().parents[1] / "app" / "services.py").read_text(encoding="utf-8")
+        self.assertIn("opener is urllib.request.urlopen", src)
+        self.assertIn("tcp_fallback", src)
+        self.assertIn("def _tcp_ready", src)
 
 
 if __name__ == "__main__":

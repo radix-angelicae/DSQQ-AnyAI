@@ -4,9 +4,12 @@ check_ai 用于任意 AI 服务；check_deepseek 保留为 DeepSeek 余额接口
 """
 import json
 import os
+import re
 import shutil
 import socket
+import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -17,6 +20,52 @@ SILICONFLOW_EMBED = "https://api.siliconflow.cn/v1/embeddings"
 DOUBAO_TTS = "https://openspeech.bytedance.com/api/v3/tts/create"
 DOUBAO_RESOURCE = "seed-audio-1.0"
 DEFAULT_VOICE = "一个憨萌软糯的小女生，声音甜甜的、有点奶，十几岁的感觉，嘴馋爱撒娇，带一点小傲娇"
+
+# 探测请求里的 max_tokens 只是「允许生成多长」的上限，不是实际消耗——模型
+# 自己 stop 了就停，把它从 8 调到 2048 不会多花 token。
+# 但 8 会要了思考型 / 推理型模型的命：响应里带 reasoning，模型先把 8 个
+# token 全写进思考，finish_reason=length 截断，message.content 还是空的。
+# 于是「接口连上了却没返回内容」，而用户 curl 不带 max_tokens 时一切正常。
+PROBE_MAX_TOKENS = 2048
+
+# 各厂商给「思考」字段起的名字不一样，运营商网关 / vLLM / Ollama 都见过。
+_REASONING_KEYS = ("reasoning", "reasoning_content", "thinking", "thoughts")
+
+
+def normalize_base_url(raw: str) -> str:
+    """把用户粘贴的地址整理成「到 /v1 为止」的 Base URL。
+
+    很多人直接把 curl 里的完整地址粘进输入框（…/v1/chat/completions），
+    而 check_ai 与 AstrBot 都会自己再拼一次 /chat/completions；不归一就会
+    变成 …/chat/completions/chat/completions，直接 404。
+    """
+    s = str(raw or "").strip().rstrip("/")
+    for suffix in ("/chat/completions", "/v1/messages", "/completions"):
+        if s.endswith(suffix):
+            s = s[: -len(suffix)]
+            break
+    return s.rstrip("/")
+
+
+def _thinking_info(data: dict, protocol: str) -> tuple[bool, str]:
+    """返回 (响应里是否出现思考字段, finish_reason / stop_reason)。
+
+    用来把「HTTP 200 但正文为空」分诊清楚：是预算不够被截断、还是这个端点
+    干脆把思考放进非标准字段而 content 恒空（AstrBot 只读 content）。
+    """
+    if not isinstance(data, dict):
+        return False, ""
+    if protocol == "anthropic":
+        blocks = data.get("content") or []
+        has = isinstance(blocks, list) and any(
+            isinstance(b, dict) and b.get("type") == "thinking" for b in blocks)
+        return bool(has), str(data.get("stop_reason") or "")
+    choices = data.get("choices") or []
+    first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    msg = first.get("message") or {}
+    has = isinstance(msg, dict) and any(
+        str(msg.get(k) or "").strip() for k in _REASONING_KEYS)
+    return bool(has), str(first.get("finish_reason") or "")
 
 
 def default_install_path() -> str:
@@ -167,12 +216,109 @@ def _brief(data: dict) -> str:
     return text[:120]
 
 
-def _proxy_opener(proxy: str, opener):
-    """proxy 非空且调用方没注入 opener 时，构造走 HTTP 代理的 opener。"""
-    if not proxy or opener is not urllib.request.urlopen:
+def _proxy_opener(proxy: str, opener, *, insecure_tls: bool = False):
+    """构造真实网络用的 opener（测试注入 opener 时原样返回）。
+
+    insecure_tls=True 只作用于这一个 opener：把 TLS 校验关掉，用于用户
+    明确勾选的内网自签网关。不写全局 ssl 默认值，不影响 QQ / 其它请求。
+    """
+    if opener is not urllib.request.urlopen:
         return opener
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": proxy, "https": proxy})).open
+    handlers = []
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    if insecure_tls:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    if not handlers:
+        return opener
+    return urllib.request.build_opener(*handlers).open
+
+
+def _safe_reason(exc: BaseException, limit: int = 160) -> str:
+    """底层异常原因，去掉 URL 里的用户信息 / Key，只留可诊断的部分。"""
+    text = str(getattr(exc, "reason", exc) or exc)
+    text = re.sub(r"//[^/@\s]+@", "//***@", text)
+    text = re.sub(r"(?i)(api[-_]?key|token|authorization|bearer)\s*[:=]\s*\S+",
+                  r"\1=***", text)
+    return " ".join(text.split())[:limit] or type(exc).__name__
+
+
+def _network_error_message(exc: BaseException, url: str, proxy: str = "") -> str:
+    """把「连不上」拆成能动手的原因，别再甩一句万能话。
+
+    之前 URLError 一律回「检查地址、本机服务、代理端口」，用户和我们都
+    看不到到底是证书 / DNS / 拒绝 / 超时 / 代理，只能瞎猜。现在把底层
+    原因回显（脱敏），并针对最常见的几类给具体操作。
+    """
+    reason = _safe_reason(exc)
+    upper = reason.upper()
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    local = host in ("127.0.0.1", "localhost", "::1") or host.startswith("127.")
+    via_proxy = bool(proxy)
+
+    if "CERTIFICATE_VERIFY_FAILED" in upper or "CERTIFICATE" in upper or "SSL:" in upper:
+        return ("接口的 HTTPS 证书不被信任（curl 里加 -k 能通就是这种）。"
+                "勾选下面「接口用了自签 HTTPS 证书」让本包信任它，"
+                "或把服务商的 CA 装进系统「受信任的根证书颁发机构」。"
+                f"底层原因：{reason}")
+    if any(k in upper for k in ("NAMEORSERVICENOTKNOWN", "GETADDRINFO", "11001",
+                                "NODENAME NOR SERVNAME", "NAMERESOLUTION", "DNS")):
+        return (f"域名解析不了（{host}）。确认地址没打错；"
+                + ("填了运行时代理的话，先把代理留空直连试一次；" if via_proxy else "")
+                + f"底层原因：{reason}")
+    if any(k in upper for k in ("CONNECTIONREFUSED", "10061", "拒绝", "REFUSED")):
+        if local:
+            return (f"本机 {host}:{parsed.port} 没有服务在监听——那个本地中转 / Ollama / "
+                    f"桥接还没启动。先手动把它开起来再检查。底层原因：{reason}")
+        return (f"对方拒绝连接（{host}:{parsed.port}）。检查端口号和 https/http 是否写反；"
+                + ("填了代理时先留空直连试一次；" if via_proxy else "")
+                + f"底层原因：{reason}")
+    if any(k in upper for k in ("TIMED OUT", "TIMEOUT", "10060", "ETIMEDOUT")):
+        return ("连接超时。检查防火墙 / 运营商网络是否放行这个端口（常见 8443 被拦）；"
+                + (f"运行时代理当前填了 {proxy}，先留空直连试一次；" if via_proxy else "")
+                + f"底层原因：{reason}")
+    if any(k in upper for k in ("PROXY", "TUNNEL", "CANNOT CONNECT TO PROXY")):
+        return (f"代理连不上（当前填的是 {proxy}）。把它留空直连试一次；"
+                f"本机或内网网关通常不需要代理。底层原因：{reason}")
+    prefix = ("本机服务没起来或端口不对" if local else "连不上这个 AI 接口")
+    hint = ("运行时代理当前填了 " + proxy + "，先留空直连试一次；") if via_proxy else ""
+    return f"{prefix}。{hint}底层原因：{reason}"
+
+
+def fetch_server_cert_pem(base_url: str, proxy: str = "", timeout: float = 6.0) -> tuple[str, str]:
+    """抓取 HTTPS 网关的证书 PEM（不校验），给 AstrBot 运行时单独信任。
+
+    不关全局 TLS 校验，只把这一张证书写进 SSL_CERT_FILE：系统根证书库 +
+    certifi 照常生效，额外多信任这一个自签网关。返回 (pem, 错误说明)。
+
+    限制：抓证书一律直连（socket 层）；必须走 HTTP 代理才能访问的网关，
+    这里会 soft 失败，需要改用 http:// 地址或手动把 CA 装进系统信任库。
+    proxy 参数保留给调用方表达意图，不参与 socket 连接。
+    """
+    u = urllib.parse.urlsplit(normalize_base_url(base_url))
+    if u.scheme != "https" or not u.hostname:
+        return "", "只有 https:// 地址才需要导入证书"
+    port = u.port or 443
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        raw = socket.create_connection((u.hostname, port), timeout=timeout)
+        with ctx.wrap_socket(raw, server_hostname=u.hostname) as s:
+            der = s.getpeercert(binary_form=True)
+        if not der:
+            return "", "服务端没返回证书"
+        import base64
+        b64 = base64.b64encode(der).decode("ascii")
+        lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+        return ("-----BEGIN CERTIFICATE-----\n" + "\n".join(lines) +
+                "\n-----END CERTIFICATE-----\n", "")
+    except (OSError, ssl.SSLError, ValueError) as e:
+        return "", f"抓取网关证书失败（{_safe_reason(e, 100)}）；可改用 http:// 地址或手动安装 CA"
 
 
 def _reply_text(data: dict, protocol: str) -> str:
@@ -198,7 +344,9 @@ def _reply_text(data: dict, protocol: str) -> str:
 
 def check_ai(base_url: str = "", model: str = "", key: str = "", protocol: str = "openai",
              provider: str = "openai", proxy: str = "", vision: bool = False,
-             opener=urllib.request.urlopen) -> tuple[bool, str]:
+             opener=urllib.request.urlopen,
+             meta: dict | None = None,
+             insecure_tls: bool = False) -> tuple[bool, str]:
     """给任意 AI 服务发一句极短的测试消息，确认地址 / 模型 / 凭证能用。
 
     openai：POST {base}/chat/completions（OpenAI 兼容协议）
@@ -212,8 +360,14 @@ def check_ai(base_url: str = "", model: str = "", key: str = "", protocol: str =
     安装程序把 provider.modalities 写死为空列表、关掉 identifier
     注入，保证纯文本模型实际聊天时也是纯字符串，所以这个检查通过
     就代表聊天链路能收到正文，不再只是「连通性」。
+
+    max_tokens 给到 PROBE_MAX_TOKENS：它只是上限，不是实际消耗，但必须
+    容得下「思考 + 正文」两段，否则推理型模型会被截在思考开头，正文还没
+    生成就 finish_reason=length，误报「接口没返回内容」。
+    meta 可选：探测完回填 thinking / finish_reason，上层据此给 AstrBot
+    的 custom_extra_body 补生成预算，不靠猜模型名。
     """
-    base = (base_url or "").strip().rstrip("/")
+    base = normalize_base_url(base_url)
     mdl = (model or "").strip()
     k = (key or "").strip()
     if not (base.startswith("http://") or base.startswith("https://")):
@@ -224,17 +378,20 @@ def check_ai(base_url: str = "", model: str = "", key: str = "", protocol: str =
     if protocol == "anthropic":
         url = base + "/v1/messages"
         headers = {"x-api-key": k, "anthropic-version": "2023-06-01"}
-        body = {"model": mdl, "max_tokens": 8, "messages": [{"role": "user", "content": content}]}
+        body = {"model": mdl, "max_tokens": PROBE_MAX_TOKENS,
+                "messages": [{"role": "user", "content": content}]}
     else:
         url = base + "/chat/completions"
         headers = {"Authorization": f"Bearer {k}"} if k else {}
         body = {"model": mdl, "messages": [{"role": "user", "content": content}],
-                "max_tokens": 8, "stream": False}
+                "max_tokens": PROBE_MAX_TOKENS, "stream": False}
     try:
-        status, data = _call(_proxy_opener(proxy, opener), url,
+        status, data = _call(_proxy_opener(proxy, opener, insecure_tls=insecure_tls), url,
                              headers=headers, body=body, timeout=40)
-    except (urllib.error.URLError, OSError):
-        return False, "连不上这个 AI 接口，检查地址、本机服务是否已启动，或运行时代理端口填对没有"
+    except (urllib.error.URLError, OSError) as e:
+        # 别再吞掉底层原因：证书 / DNS / 拒绝 / 超时 / 代理各给各的处理建议，
+        # 并把脱敏后的原因回显，用户能直接照着改，不用再猜一轮。
+        return False, _network_error_message(e, url, proxy)
     if status in (401, 403):
         return False, "Key 不对或没有权限，去服务商后台重新复制"
     if status == 404:
@@ -243,6 +400,20 @@ def check_ai(base_url: str = "", model: str = "", key: str = "", protocol: str =
         return False, "额度不足或被限流（429），等一会儿或去服务商充值"
     if status >= 400:
         return False, f"AI 服务返回了错误（{status}）{('：' + _brief(data)) if _brief(data) else ''}"
-    if not _reply_text(data, protocol).strip():
-        return False, "接口连上了但没返回内容：可能模型读不到 user 正文，或免费额度已用完。换个模型名试试"
+    has_reasoning, finish_reason = _thinking_info(data, protocol)
+    text = _reply_text(data, protocol).strip()
+    if meta is not None:
+        meta.update({"thinking": bool(has_reasoning),
+                     "finish_reason": finish_reason,
+                     "reply_empty": not text})
+    if not text:
+        # 别再拿「额度用完 / 换个模型名」糊弄人：200 + 空正文基本只有三种原因。
+        if has_reasoning and finish_reason == "length":
+            return False, ("这是思考型 / 推理型模型：思考还没写完就把生成预算用光了（finish_reason=length），"
+                           "正文还没生成。把服务端的生成上限调大，或换一个非思考 / Instruct 版模型")
+        if has_reasoning:
+            return False, ("这个接口把思考放在 reasoning 之类的非标准字段里、正文 content 是空的，"
+                           "AstrBot 只读 content 会收不到回复。请换一个非思考 / Instruct 版模型")
+        return False, ("接口连上了、HTTP 200，但返回的正文是空的。核对模型名是否和服务商给的一致，"
+                       "或到服务商控制台看这次请求有没有报错；不是 Key 的问题，也不是额度问题")
     return True, f"可以用，模型 {mdl} 已应答"

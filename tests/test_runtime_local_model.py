@@ -311,8 +311,12 @@ class StepWiringTest(unittest.TestCase):
             app = server.App.__new__(server.App)
             app._lock = threading.Lock()
             app.quitting = False
-            app.state = types.SimpleNamespace(data={"platform": "napcat"},
-                                              root=Path(d), save=lambda **k: None)
+            # 当前 AI 指向 Ollama：本地模型步骤必须排在 AstrBot 之前。
+            app.state = types.SimpleNamespace(
+                data={"platform": "napcat", "ai_preset": "local_qwen3_8b",
+                      "ai_base_url": "http://127.0.0.1:11434/v1",
+                      "ai_model": "qwen3:8b"},
+                root=Path(d), save=lambda **k: None)
             app.root, app.boot, app._starter = Path(d), Path(d), None
             # 不带 manual 一律拒绝：不做开机自启动 / 打开页面隐式启动
             self.assertFalse(app.handle_start({})["ok"])
@@ -328,6 +332,91 @@ class StepWiringTest(unittest.TestCase):
             inst.progress.return_value = {"running": True}
             self.assertTrue(app.handle_start({"manual": True})["ok"])
             self.assertEqual(I.call_count, 1)
+
+
+class CloudAILocalModelRegressionTest(unittest.TestCase):
+    """换回云端 / 运营商网关后，不该再显示或拉起上一个本地模型。"""
+    CLOUD = {"ai_preset": "deepseek", "ai_base_url": "https://api.deepseek.com/v1",
+             "ai_model": "deepseek-chat"}
+    STALE = {"ok": True, "model": "qwen3-vl:8b-instruct",
+             "vision": True, "hint": "", "error": ""}
+
+    def test_info_hides_stale_status_for_cloud(self):
+        out = server._ai_state({**self.CLOUD, "local_model_status": dict(self.STALE)})
+        self.assertFalse(out["local_model_active"])
+        self.assertIsNone(out["local_model_status"])
+
+    def test_info_keeps_status_for_ollama(self):
+        data = {"ai_preset": "local_qwen3_vl_8b",
+                "ai_base_url": "http://127.0.0.1:11434/v1",
+                "ai_model": "qwen3-vl:8b-instruct",
+                "local_model_status": dict(self.STALE)}
+        out = server._ai_state(data)
+        self.assertTrue(out["local_model_active"])
+        self.assertEqual(out["local_model_status"]["model"], "qwen3-vl:8b-instruct")
+
+    def test_info_keeps_manual_hint_for_lmstudio(self):
+        data = {"ai_preset": "lmstudio",
+                "ai_base_url": "http://127.0.0.1:1234/v1",
+                "ai_model": "local-model",
+                "local_model_status": {"ok": True, "manual": True,
+                                       "hint": "需要自己先启动服务"}}
+        out = server._ai_state(data)
+        self.assertTrue(out["local_model_active"])
+        self.assertTrue(out["local_model_status"]["manual"])
+
+    def test_runtime_step_clears_stale_status_for_cloud(self):
+        st, saved = make_state(**self.CLOUD, local_model_status=dict(self.STALE))
+        ctx = types.SimpleNamespace(state=st, log=lambda s: None,
+                                    layout=types.SimpleNamespace(logs=Path(".")))
+        with mock.patch.object(local_model, "ensure_runtime_ready",
+                               return_value={"ok": True, "skipped": True}):
+            installer.step_runtime_local_model(ctx)
+        self.assertNotIn("local_model_status", st.data)
+        self.assertTrue(saved)
+
+    def test_install_step_clears_stale_status_for_cloud(self):
+        st, saved = make_state(**self.CLOUD, local_model_status=dict(self.STALE))
+        ctx = types.SimpleNamespace(state=st, log=lambda s: None,
+                                    layout=types.SimpleNamespace(logs=Path(".")))
+        installer.step_local_model(ctx)
+        self.assertNotIn("local_model_status", st.data)
+        self.assertTrue(saved)
+
+    def test_handle_start_omits_local_model_step_for_cloud(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(server.services, "allow_start"), \
+                mock.patch.object(installer, "Installer") as I:
+            inst = I.return_value
+            inst.progress.return_value = {"running": False}
+            app = server.App.__new__(server.App)
+            app._lock = threading.Lock()
+            app.quitting = False
+            app.state = types.SimpleNamespace(data={"platform": "napcat", **self.CLOUD},
+                                              root=Path(d), save=lambda **k: None)
+            app.root, app.boot, app._starter = Path(d), Path(d), None
+            self.assertTrue(app.handle_start({"manual": True})["ok"])
+            keys = [s.key for s in I.call_args.kwargs["steps"]]
+            self.assertNotIn("local_model", keys)
+            self.assertEqual(keys[:3], ["account_bridge", "ai_router", "astrbot"])
+
+    def test_restart_steps_only_readds_local_model_when_current_ai_needs_it(self):
+        src = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("need_local = local_model.runtime_target(self.state.data) is not None", src)
+        self.assertIn('if not need_local and "local_model" in keys:', src)
+        self.assertIn("if need_local:", src)
+
+
+class AstrbotStartupWiringTest(unittest.TestCase):
+    """「进程已起、UI 假报启动失败」：别再用可能滞后的 state.pids 判活。"""
+    def test_ensure_astrbot_uses_returned_pid_and_direct_loopback_probe(self):
+        src = (ROOT / "app" / "installer.py").read_text(encoding="utf-8")
+        self.assertIn("astrbot_pid = services.start_astrbot(ctx.layout, ctx.state)", src)
+        self.assertIn("services.is_running(astrbot_pid)", src)
+        self.assertIn("opener=services.loopback_opener(), tcp_fallback=True", src)
+        self.assertIn("napcat_pid = services.start_napcat", src)
+        self.assertIn("services.is_running(napcat_pid)", src)
+        self.assertNotIn('services.is_running(ctx.state.data.get("pids", {}).get("astrbot"))', src)
 
 
 if __name__ == "__main__":
